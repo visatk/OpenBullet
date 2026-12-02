@@ -16,8 +16,12 @@ android {
     applicationId = "com.aistudio.openbullet.vbxmkr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = (project.findProperty("releaseVersionCode") as? String)?.toIntOrNull()
+      ?: System.getenv("RELEASE_VERSION_CODE")?.toIntOrNull()
+      ?: 1
+    versionName = (project.findProperty("releaseVersionName") as? String)?.takeIf { it.isNotBlank() }
+      ?: System.getenv("RELEASE_VERSION_NAME")?.takeIf { it.isNotBlank() }
+      ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

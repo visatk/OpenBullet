@@ -10,6 +10,10 @@ on:
       - main
       - master
 
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -17,6 +21,7 @@ jobs:
   build-and-test:
     name: Assemble Debug & Run Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout Repository
@@ -28,10 +33,24 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+
+      - name: Cache Robolectric Android SDK Jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
 
       - name: Ensure .env and debug.keystore exist
         run: |
@@ -39,7 +58,7 @@ jobs:
             cp .env.example .env
           fi
           if [ ! -f "${GITHUB_WORKSPACE}/debug.keystore" ]; then
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt \
               -keystore "${GITHUB_WORKSPACE}/debug.keystore" \
               -storetype PKCS12 \
               -alias androiddebugkey \
@@ -52,10 +71,19 @@ jobs:
           fi
 
       - name: Compile Debug APK & Run Unit Tests
-        run: gradle :app:assembleDebug :app:testDebugUnitTest --no-daemon
+        run: gradle :app:assembleDebug :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload Unit Test Report on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenBullet-unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenBullet-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14

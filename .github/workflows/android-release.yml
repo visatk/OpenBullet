@@ -1,38 +1,60 @@
-name: Android Release Build & GitHub Release
+name: Android Production Release
 
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag version (e.g. v1.0.0)'
+        description: 'Semantic release tag (e.g. v1.0.0 or v1.1.0-rc.1)'
         required: true
         default: 'v1.0.0'
+        type: string
+      version_code:
+        description: 'Optional Android versionCode override (auto-computed from SemVer if blank)'
+        required: false
+        default: ''
+        type: string
       release_title:
-        description: 'GitHub Release title'
+        description: 'Custom GitHub Release title (defaults to "OpenBullet <tag>")'
         required: false
-        default: 'OpenBullet 1.0.0 Android Release'
-      prerelease:
-        description: 'Mark as pre-release'
+        default: ''
+        type: string
+      draft:
+        description: 'Create as a Draft Release for manual review before publishing'
         required: false
-        type: boolean
         default: false
+        type: boolean
+      prerelease:
+        description: 'Mark as a Pre-release (auto-enabled for tags containing "-")'
+        required: false
+        default: false
+        type: boolean
+      strict_production_signing:
+        description: 'Fail build if KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD secrets are not configured'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: android-production-release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release-build:
-    name: Build Signed Release APK/AAB & Publish Release
+  verify:
+    name: Verify Build & Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -40,50 +62,30 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Setup Android SDK & Accept Licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-          cache-read-only: false
 
-      - name: Ensure .env exists from .env.example
+      - name: Cache Robolectric Android SDK Jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
+      - name: Prepare Environment & Debug Keystore
         run: |
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
-
-      - name: Configure Release Keystore (from Secrets or Auto-Generated Fallback)
-        id: keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD_SECRET: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Decoding release keystore from KEYSTORE_BASE64 secret..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            STORE_PASS="${STORE_PASSWORD_SECRET:-android}"
-            KEY_PASS="${KEY_PASSWORD_SECRET:-android}"
-            echo "signing_mode=custom-secret-keystore" >> "$GITHUB_OUTPUT"
-          else
-            echo "No KEYSTORE_BASE64 secret configured; generating self-signed release keystore (alias: upload)..."
-            STORE_PASS="${STORE_PASSWORD_SECRET:-openbullet_release_pass}"
-            KEY_PASS="${KEY_PASSWORD_SECRET:-openbullet_release_pass}"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -alias upload \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "$STORE_PASS" \
-              -keypass "$KEY_PASS" \
-              -dname "CN=OpenBullet Android, OU=Mobile, O=OpenBullet, L=San Francisco, S=CA, C=US"
-            echo "signing_mode=auto-generated-pkcs12" >> "$GITHUB_OUTPUT"
-          fi
-
-          # Also ensure debug.keystore exists if debug tasks or unit tests run
           if [ ! -f "${GITHUB_WORKSPACE}/debug.keystore" ]; then
             keytool -genkeypair -v \
               -keystore "${GITHUB_WORKSPACE}/debug.keystore" \
@@ -97,78 +99,378 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+      - name: Run Unit Test Suite
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Run Unit Tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+      - name: Upload Unit Test Report on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
 
-      - name: Build Signed Release APK & Android App Bundle (AAB)
-        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon
+  release:
+    name: Build Signed Production Artifacts & Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
 
-      - name: Determine Release Tag & Prepare Artifacts
-        id: prep
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve & Validate Release Metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_TITLE: ${{ inputs.release_title }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_TAG="${{ inputs.release_tag }}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_TAG="$(echo "$INPUT_TAG" | xargs)"
           else
             RAW_TAG="${GITHUB_REF_NAME}"
           fi
-          CLEAN_VER="${RAW_TAG#v}"
-          mkdir -p release-dist
 
-          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          AAB_SRC=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
-
-          if [ -z "$APK_SRC" ]; then
-            echo "Error: Release APK was not found in app/build/outputs/apk/release"
+          if [[ ! "$RAW_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$RAW_TAG'. Expected semantic version tag like v1.0.0 or v1.2.0-rc.1."
             exit 1
           fi
 
-          APK_OUT="release-dist/OpenBullet-v${CLEAN_VER}-release.apk"
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          SUFFIX="${BASH_REMATCH[4]}"
+          VERSION_NAME="${RAW_TAG#v}"
+
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::version_code must be a positive integer, got '$INPUT_VERSION_CODE'."
+              exit 1
+            fi
+            VERSION_CODE="$INPUT_VERSION_CODE"
+          else
+            VERSION_CODE=$(( 10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH ))
+            if [ "$VERSION_CODE" -lt 1 ]; then
+              VERSION_CODE=1
+            fi
+          fi
+
+          IS_PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$SUFFIX" == -* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          IS_DRAFT="false"
+          if [ "$INPUT_DRAFT" = "true" ]; then
+            IS_DRAFT="true"
+          fi
+
+          MAKE_LATEST="true"
+          if [ "$IS_DRAFT" = "true" ] || [ "$IS_PRERELEASE" = "true" ]; then
+            MAKE_LATEST="false"
+          fi
+
+          RELEASE_TITLE="${INPUT_TITLE:-OpenBullet ${RAW_TAG} Production Release}"
+
+          echo "tag_name=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "is_draft=${IS_DRAFT}" >> "$GITHUB_OUTPUT"
+          echo "make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release: tag=${RAW_TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, prerelease=${IS_PRERELEASE}, draft=${IS_DRAFT}"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Setup Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: false
+
+      - name: Prepare Production Config Files (.env & Optional google-services.json)
+        env:
+          ENV_FILE_BASE64: ${{ secrets.ENV_FILE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ENV_FILE_BASE64" ]; then
+            echo "Decoding production .env from ENV_FILE_BASE64 secret..."
+            printf '%s' "$ENV_FILE_BASE64" | tr -d '\r\n' | base64 --decode > .env
+          elif [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "Decoding app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
+          fi
+
+      - name: Configure & Validate Release Signing Keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD_SECRET: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+          STRICT_INPUT: ${{ inputs.strict_production_signing }}
+          STRICT_VAR: ${{ vars.REQUIRE_PRODUCTION_KEYSTORE }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/openbullet-upload-key.jks"
+          STRICT_MODE="false"
+          if [ "$STRICT_INPUT" = "true" ] || [ "$STRICT_VAR" = "true" ]; then
+            STRICT_MODE="true"
+          fi
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$STORE_PASSWORD_SECRET" ] || [ -z "$KEY_PASSWORD_SECRET" ]; then
+              echo "::error::KEYSTORE_BASE64 is configured, but STORE_PASSWORD or KEY_PASSWORD secret is missing."
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
+            STORE_PASS="$STORE_PASSWORD_SECRET"
+            KEY_PASS="$KEY_PASSWORD_SECRET"
+
+            if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias upload > /dev/null 2>&1; then
+              echo "::error::Decoded keystore does not contain alias 'upload' or STORE_PASSWORD is incorrect."
+              exit 1
+            fi
+            echo "signing_mode=production-keystore" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Production Upload Keystore (GitHub Secret)" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$STRICT_MODE" = "true" ]; then
+              echo "::error::Production signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD with alias 'upload') are required when strict signing is enabled."
+              exit 1
+            fi
+            echo "::warning::KEYSTORE_BASE64 secret is not configured. Generating an ephemeral PKCS12 signing key (alias: upload). Configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD repository secrets for stable Play Store & upgrade signing."
+            STORE_PASS="${STORE_PASSWORD_SECRET:-openbullet_ephemeral_store}"
+            KEY_PASS="${KEY_PASSWORD_SECRET:-openbullet_ephemeral_key}"
+            echo "::add-mask::${STORE_PASS}"
+            echo "::add-mask::${KEY_PASS}"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=OpenBullet Android, OU=Mobile, O=OpenBullet, L=San Francisco, S=CA, C=US"
+            echo "signing_mode=ephemeral-pkcs12" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Ephemeral Auto-Generated PKCS12 Key (Configure KEYSTORE_BASE64 secret for persistent signing)" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Ensure debug.keystore exists if any Gradle subtask inspects debug signing config
+          if [ ! -f "${GITHUB_WORKSPACE}/debug.keystore" ]; then
+            keytool -genkeypair -noprompt \
+              -keystore "${GITHUB_WORKSPACE}/debug.keystore" \
+              -storetype PKCS12 \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=${STORE_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+
+      - name: Build Signed Production APK & Android App Bundle (AAB)
+        env:
+          RELEASE_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          RELEASE_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          gradle :app:assembleRelease :app:bundleRelease \
+            -PreleaseVersionName="${RELEASE_VERSION_NAME}" \
+            -PreleaseVersionCode="${RELEASE_VERSION_CODE}" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Package Artifacts, Verify Signatures & Generate Checksums
+        id: package
+        env:
+          VER: ${{ steps.meta.outputs.version_name }}
+          TAG: ${{ steps.meta.outputs.tag_name }}
+          VCODE: ${{ steps.meta.outputs.version_code }}
+          SIGNING_LABEL: ${{ steps.keystore.outputs.signing_label }}
+        run: |
+          set -euo pipefail
+
+          rm -rf release-dist
+          mkdir -p release-dist
+
+          APK_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" | head -n 1)
+          AAB_SRC=$(find app/build/outputs/bundle/release -maxdepth 2 -name "*.aab" | head -n 1)
+
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "::error::Release APK was not found in app/build/outputs/apk/release"
+            exit 1
+          fi
+
+          APK_NAME="OpenBullet-v${VER}-release.apk"
+          APK_OUT="release-dist/${APK_NAME}"
           cp "$APK_SRC" "$APK_OUT"
 
-          if [ -n "$AAB_SRC" ]; then
-            AAB_OUT="release-dist/OpenBullet-v${CLEAN_VER}-release.aab"
+          AAB_NAME=""
+          AAB_OUT=""
+          if [ -n "$AAB_SRC" ] && [ -f "$AAB_SRC" ]; then
+            AAB_NAME="OpenBullet-v${VER}-release.aab"
+            AAB_OUT="release-dist/${AAB_NAME}"
             cp "$AAB_SRC" "$AAB_OUT"
           fi
 
+          # Verify APK signature with apksigner and extract certificate SHA-256 digest
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          CERT_SHA256="Unavailable"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            echo "Verifying APK signature using $APKSIGNER..."
+            SIGNER_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_OUT")
+            echo "$SIGNER_OUTPUT"
+            CERT_SHA256=$(echo "$SIGNER_OUTPUT" | grep -m1 "Signer #1 certificate SHA-256 digest:" | awk -F': ' '{print $2}' | xargs || echo "Verified")
+          else
+            echo "::warning::apksigner binary not found under ANDROID_HOME/build-tools; falling back to jarsigner verification."
+            jarsigner -verify "$APK_OUT"
+            CERT_SHA256="Verified via jarsigner"
+          fi
+
+          # Verify AAB signature
+          if [ -n "$AAB_OUT" ]; then
+            echo "Verifying AAB signature using jarsigner..."
+            jarsigner -verify "$AAB_OUT"
+          fi
+
+          # Generate SHA-256 checksums
           (
             cd release-dist
-            sha256sum * > SHA256SUMS.txt
+            sha256sum *.apk *.aab 2>/dev/null > SHA256SUMS.txt || sha256sum *.apk > SHA256SUMS.txt
           )
 
-          echo "tag_name=${RAW_TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          APK_SIZE=$(du -h "$APK_OUT" | cut -f1)
+          APK_SHA256=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          AAB_SIZE="N/A"
+          AAB_SHA256="N/A"
+          if [ -n "$AAB_OUT" ]; then
+            AAB_SIZE=$(du -h "$AAB_OUT" | cut -f1)
+            AAB_SHA256=$(sha256sum "$AAB_OUT" | awk '{print $1}')
+          fi
 
-      - name: Upload Build Artifacts to Workflow Run
+          # Preserve ProGuard/R8 mapping file separately for crash symbolication if present
+          MAPPING_SRC="app/build/outputs/mapping/release/mapping.txt"
+          if [ -f "$MAPPING_SRC" ]; then
+            mkdir -p release-symbols
+            cp "$MAPPING_SRC" "release-symbols/OpenBullet-v${VER}-mapping.txt"
+            echo "has_mapping=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mapping=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Generate Markdown Release Notes
+          cat > release-notes.md <<EOF
+          ## OpenBullet ${TAG} Production Release
+
+          - **Version**: \`${VER}\` (\`versionCode: ${VCODE}\`)
+          - **Application ID**: \`com.aistudio.openbullet.vbxmkr\`
+          - **Android Compatibility**: Android 7.0 (API 24) – Android 16 (API 36), 16 KB page aligned
+          - **Signing**: ${SIGNING_LABEL}
+          - **APK Signing Cert SHA-256**: \`${CERT_SHA256}\`
+
+          ### Release Artifacts
+
+          | Artifact | Size | SHA-256 |
+          | --- | --- | --- |
+          | \`${APK_NAME}\` | ${APK_SIZE} | \`${APK_SHA256}\` |
+          | \`${AAB_NAME:-N/A}\` | ${AAB_SIZE} | \`${AAB_SHA256}\` |
+          | \`SHA256SUMS.txt\` | — | Integrity manifest for all binaries |
+
+          ### Core Highlights
+          - **Dynamic Degree of Parallelism (DoP) Engine**: Live runtime worker scaling and AIMD adaptive backpressure for stable high-concurrency execution.
+          - **Raw TCP Proxy Tunneling**: Native HTTP \`CONNECT\` (RFC 7617 Basic Auth), SOCKS4/4a (remote DNS), SOCKS5 (RFC 1928 + RFC 1929 auth), and \`REQUEST TCP\` (\`tcp://host:port\`) support.
+          - **Job Orchestrator & Proxy Rotation Pool**: Unified orchestration of wordlist loops, round-robin proxy rotation with cooldowns & usage limits, block pipelines, and live DoP/CPM/ETA telemetry.
+          - **Multi-Part Config System**: Structured Metadata, Execution Settings, and LoliScript Block Logic with full \`.loli\` and \`.json\` import/export and live single-combo debugger.
+          - **Background Execution & Keep-Awake**: Android foreground service orchestration with \`PARTIAL_WAKE_LOCK\` and \`WifiLock\`.
+
+          ### Verification
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+          EOF
+
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
+          echo "aab_path=${AAB_OUT}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest Build Provenance (SLSA)
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: |
+            release-dist/*.apk
+            release-dist/*.aab
+
+      - name: Upload Release Artifacts to Workflow Run
         uses: actions/upload-artifact@v4
         with:
-          name: OpenBullet-${{ steps.prep.outputs.tag_name }}-Release-Bundles
+          name: OpenBullet-${{ steps.meta.outputs.tag_name }}-production-bundles
           path: release-dist/*
+          retention-days: 90
           if-no-files-found: error
+
+      - name: Upload ProGuard/R8 Mapping Symbols (Private Workflow Artifact)
+        if: steps.package.outputs.has_mapping == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenBullet-${{ steps.meta.outputs.tag_name }}-mapping-symbols
+          path: release-symbols/*
+          retention-days: 90
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.prep.outputs.tag_name }}
-          name: ${{ inputs.release_title || format('OpenBullet {0}', steps.prep.outputs.tag_name) }}
-          prerelease: ${{ inputs.prerelease || false }}
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: ${{ steps.meta.outputs.release_title }}
+          draft: ${{ steps.meta.outputs.is_draft == 'true' }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          body_path: release-notes.md
           files: |
             release-dist/*.apk
             release-dist/*.aab
             release-dist/SHA256SUMS.txt
-          body: |
-            ## OpenBullet ${{ steps.prep.outputs.tag_name }} Android Release
 
-            ### Included Artifacts
-            - **`OpenBullet-v${{ steps.prep.outputs.version }}-release.apk`**: Signed installable Android package (`applicationId: com.aistudio.openbullet.vbxmkr`).
-            - **`OpenBullet-v${{ steps.prep.outputs.version }}-release.aab`**: Signed Android App Bundle for Play Console distribution.
-            - **`SHA256SUMS.txt`**: SHA-256 checksums for verifying binary integrity.
-
-            ### Highlights
-            - **Foreground Service & Keep-Awake Engine**: Continuous multi-bot execution with `PARTIAL_WAKE_LOCK` and `WifiLock` when backgrounded or screen is off.
-            - **Config Maker / Editor & Live Debugger**: Visual Stacker blocks (`REQUEST`, `PARSE`, `KEYCHECK`, `FUNCTION`), raw LoliScript editor, and single-combo debugger.
-            - **`.loli` & JSON Config Import / Export**: Native `[SETTINGS]` + `[SCRIPT]` `.loli` and `.json` config serialization and import.
+      - name: Clean Up Sensitive Build Files
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/openbullet-upload-key.jks"
+          rm -f app/google-services.json
