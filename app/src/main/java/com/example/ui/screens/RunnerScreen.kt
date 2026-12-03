@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -898,7 +899,7 @@ private fun WorkerTablePanel(
                 }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(workers, key = { it.id }) { row ->
+                    items(workers, key = { it.id }, contentType = { "worker_row" }) { row ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -985,7 +986,7 @@ private fun ResultTablePanel(
                 }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(results, key = { it.id }) { row ->
+                    items(results, key = { it.id }, contentType = { "result_row" }) { row ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1242,7 +1243,7 @@ private fun ConsoleLogBox(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    LaunchedEffect(logs.size) {
+    LaunchedEffect(logs.size, logs.lastOrNull()) {
         if (logs.isNotEmpty()) {
             listState.animateScrollToItem(logs.lastIndex)
         }
@@ -1315,7 +1316,11 @@ private fun ConsoleLogBox(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(logs) { line ->
+                itemsIndexed(
+                    items = logs,
+                    key = { idx, line -> "${idx}_${line.hashCode()}" },
+                    contentType = { _, _ -> "console_log" }
+                ) { _, line ->
                     val lineColor = when {
                         line.contains("error", ignoreCase = true) ||
                             line.contains("failed", ignoreCase = true) ||

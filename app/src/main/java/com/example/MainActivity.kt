@@ -79,6 +79,8 @@ import com.example.viewmodel.SettingsViewModel
 import com.example.viewmodel.ToolsViewModel
 import com.example.viewmodel.UiEvent
 import com.example.viewmodel.WordlistsViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 
 class MainActivity : ComponentActivity() {
@@ -110,13 +112,9 @@ fun OpenBulletApp(
 
     val shellState by shellVm.uiState.collectAsStateWithLifecycle()
     val activeDialog by shellVm.activeDialog.collectAsStateWithLifecycle()
-    val runnerState by runnerVm.uiState.collectAsStateWithLifecycle()
-    val proxiesState by proxiesVm.uiState.collectAsStateWithLifecycle()
-    val wordlistsState by wordlistsVm.uiState.collectAsStateWithLifecycle()
-    val configsState by configsVm.uiState.collectAsStateWithLifecycle()
-    val hitsState by hitsVm.uiState.collectAsStateWithLifecycle()
-    val toolsState by toolsVm.uiState.collectAsStateWithLifecycle()
-    val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
+    val isEditorOpen by remember(configsVm) {
+        configsVm.uiState.map { it.editor != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = configsVm.uiState.value.editor != null)
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -209,15 +207,14 @@ fun OpenBulletApp(
         }
     }
 
-    val openEditor = configsState.editor
     BackHandler(
         enabled = activeDialog != ActiveDialog.None ||
-            openEditor != null ||
+            isEditorOpen ||
             shellState.tabHistory.isNotEmpty() ||
             shellState.activeTab != MainTab.RUNNER
     ) {
         shellVm.navigateBack(
-            hasOpenEditor = openEditor != null,
+            hasOpenEditor = isEditorOpen,
             closeEditor = configsVm::closeEditor
         )
     }
@@ -240,7 +237,7 @@ fun OpenBulletApp(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    if (isCompact && openEditor == null) {
+                    if (isCompact && !isEditorOpen) {
                         ObBottomNavigationBar(
                             shellState = shellState,
                             onSelectTab = { tab ->
@@ -270,7 +267,7 @@ fun OpenBulletApp(
                         activeTab = shellState.activeTab,
                         timestampsEnabled = shellState.showTimestampsInConsole,
                         onSelectTab = { tab ->
-                            if (openEditor != null) configsVm.closeEditor()
+                            if (isEditorOpen) configsVm.closeEditor()
                             shellVm.selectTab(tab)
                         },
                         onToggleTimestamps = shellVm::toggleTimestamps,
@@ -287,7 +284,7 @@ fun OpenBulletApp(
                                 ObNavigationDrawerSheet(
                                     shellState = shellState,
                                     onSelectTab = { tab ->
-                                        if (openEditor != null) configsVm.closeEditor()
+                                        if (isEditorOpen) configsVm.closeEditor()
                                         shellVm.selectTab(tab)
                                     }
                                 )
@@ -296,7 +293,7 @@ fun OpenBulletApp(
                                 ObNavigationRail(
                                     shellState = shellState,
                                     onSelectTab = { tab ->
-                                        if (openEditor != null) configsVm.closeEditor()
+                                        if (isEditorOpen) configsVm.closeEditor()
                                         shellVm.selectTab(tab)
                                     }
                                 )
@@ -308,29 +305,10 @@ fun OpenBulletApp(
                                 .weight(1f)
                                 .fillMaxHeight()
                         ) {
-                            if (openEditor != null) {
-                                ConfigEditorScreen(
-                                    editorState = openEditor,
-                                    usableProxyCount = configsState.usableProxyCount,
-                                    onBack = configsVm::closeEditor,
-                                    onMetadataChange = configsVm::updateEditorMetadata,
-                                    onExecutionSettingsChange = configsVm::updateEditorExecutionSettings,
-                                    onApplyPreset = configsVm::applyPresetToEditor,
-                                    onSelectSubTab = configsVm::selectEditorSubTab,
-                                    onAddBlock = configsVm::addBlockToEditor,
-                                    onUpdateBlock = configsVm::updateBlockInEditor,
-                                    onMoveBlock = configsVm::moveBlockInEditor,
-                                    onDeleteBlock = configsVm::deleteBlockFromEditor,
-                                    onRawScriptChange = configsVm::updateEditorRawScript,
-                                    onDebugInputChange = configsVm::updateEditorDebugInputs,
-                                    onRunDebug = configsVm::runConfigDebug,
-                                    onExportLoli = configsVm::exportActiveEditorLoli,
-                                    onSave = { loadInRunner ->
-                                        val loaded = configsVm.saveEditedConfig(loadInRunner)
-                                        if (loaded) shellVm.selectTab(MainTab.RUNNER)
-                                    },
-                                    onCopyFeedback = shellVm::showMessage,
-                                    modifier = Modifier.fillMaxSize()
+                            if (isEditorOpen) {
+                                ConfigEditorRoute(
+                                    configsVm = configsVm,
+                                    shellVm = shellVm
                                 )
                             } else {
                                 AnimatedContent(
@@ -342,159 +320,36 @@ fun OpenBulletApp(
                                     label = "tab_transition"
                                 ) { tab ->
                                     when (tab) {
-                                        MainTab.RUNNER -> RunnerScreen(
-                                            state = runnerState,
-                                            onStartLineDraft = runnerVm::updateStartLineDraft,
-                                            onStartLineCommit = runnerVm::commitStartLine,
-                                            onBotsDraft = runnerVm::updateBotsCountDraft,
-                                            onBotsCommit = runnerVm::commitBotsCount,
-                                            onEditStartClick = { shellVm.openDialog(ActiveDialog.EditStartLine) },
-                                            onEditBotsClick = { shellVm.openDialog(ActiveDialog.EditBotsCount) },
-                                            onProxyModeSelect = runnerVm::selectProxyMode,
-                                            onStartStopClick = {
-                                                if (runnerState.isRunning || runnerState.isPaused) {
-                                                    runnerVm.toggleStartStop()
-                                                } else {
-                                                    runWithNotificationPermission { runnerVm.toggleStartStop() }
-                                                }
-                                            },
-                                            onPauseResumeClick = {
-                                                if (runnerState.isRunning) {
-                                                    runnerVm.pauseOrResumeRunner()
-                                                } else {
-                                                    runWithNotificationPermission { runnerVm.pauseOrResumeRunner() }
-                                                }
-                                            },
-                                            onResultTabSelect = runnerVm::selectResultTab,
-                                            onInspectResultRow = { row ->
-                                                shellVm.openDialog(ActiveDialog.InspectResult(row))
-                                            },
-                                            onOpenConfigDialog = { shellVm.openDialog(ActiveDialog.SelectConfig) },
-                                            onOpenWordlistDialog = { shellVm.openDialog(ActiveDialog.SelectWordlist) },
-                                            onLoadStarterSample = runnerVm::loadStarterSample,
-                                            onClearConsole = runnerVm::clearConsoleLogs,
-                                            onCopyConsole = { shellVm.showMessage("Copied console output") },
-                                            onBackClick = {
-                                                shellVm.navigateBack(
-                                                    hasOpenEditor = false,
-                                                    closeEditor = {}
-                                                )
-                                            },
-                                            modifier = Modifier.fillMaxSize()
+                                        MainTab.RUNNER -> RunnerRoute(
+                                            runnerVm = runnerVm,
+                                            shellVm = shellVm,
+                                            runWithNotificationPermission = ::runWithNotificationPermission
                                         )
 
-                                        MainTab.PROXIES -> ProxiesScreen(
-                                            state = proxiesState,
-                                            onProtocolFilterChange = proxiesVm::setProtocolFilter,
-                                            onStatusFilterChange = proxiesVm::setStatusFilter,
-                                            onAddClick = { shellVm.openDialog(ActiveDialog.AddProxies) },
-                                            onToggleCheckProxies = {
-                                                if (proxiesState.isCheckingProxies) {
-                                                    proxiesVm.toggleCheckProxies()
-                                                } else {
-                                                    runWithNotificationPermission { proxiesVm.toggleCheckProxies() }
-                                                }
-                                            },
-                                            onRemoveBad = proxiesVm::removeBadAndBanned,
-                                            onExportProxies = proxiesVm::exportProxies,
-                                            onDeleteProxy = proxiesVm::deleteProxy,
-                                            onClearAll = proxiesVm::clearAll,
-                                            modifier = Modifier.fillMaxSize()
+                                        MainTab.PROXIES -> ProxiesRoute(
+                                            proxiesVm = proxiesVm,
+                                            shellVm = shellVm,
+                                            runWithNotificationPermission = ::runWithNotificationPermission
                                         )
 
-                                        MainTab.WORDLISTS -> WordlistsScreen(
-                                            state = wordlistsState,
-                                            onAddClick = { shellVm.openDialog(ActiveDialog.AddWordlist) },
-                                            onSelectForRunner = { list ->
-                                                wordlistsVm.selectForRunner(list)
-                                                shellVm.selectTab(MainTab.RUNNER)
-                                            },
-                                            onDeleteWordlist = wordlistsVm::deleteWordlist,
-                                            onClearAll = wordlistsVm::clearAll,
-                                            modifier = Modifier.fillMaxSize()
+                                        MainTab.WORDLISTS -> WordlistsRoute(
+                                            wordlistsVm = wordlistsVm,
+                                            shellVm = shellVm
                                         )
 
-                                        MainTab.CONFIGS -> ConfigsScreen(
-                                            state = configsState,
-                                            onSearchQueryChange = configsVm::updateSearchQuery,
-                                            onCategoryFilterChange = configsVm::setCategoryFilter,
-                                            onNewConfigClick = { configsVm.openEditor(null) },
-                                            onImportConfigClick = { shellVm.openDialog(ActiveDialog.ImportConfig) },
-                                            onDuplicateConfig = configsVm::duplicateConfig,
-                                            onExportConfigLoli = { cfg ->
-                                                configsVm.exportSingleConfig(cfg, com.example.network.ConfigExportFormat.LOLI)
-                                            },
-                                            onExportConfigJson = { cfg ->
-                                                configsVm.exportSingleConfig(cfg, com.example.network.ConfigExportFormat.JSON)
-                                            },
-                                            onExportAllJson = configsVm::exportAllConfigsJson,
-                                            onEditConfig = { configsVm.openEditor(it) },
-                                            onSelectPreview = configsVm::selectPreview,
-                                            onUseInRunner = { cfg ->
-                                                configsVm.useInRunner(cfg)
-                                                shellVm.selectTab(MainTab.RUNNER)
-                                            },
-                                            onDeleteConfig = configsVm::deleteConfig,
-                                            onCopyScriptFeedback = { shellVm.showMessage("Copied LoliScript to clipboard") },
-                                            modifier = Modifier.fillMaxSize()
+                                        MainTab.CONFIGS -> ConfigsRoute(
+                                            configsVm = configsVm,
+                                            shellVm = shellVm
                                         )
 
-                                        MainTab.HITS_DB -> HitsDbScreen(
-                                            state = hitsState,
-                                            onSearchChange = hitsVm::updateSearchQuery,
-                                            onTypeFilterChange = hitsVm::setTypeFilter,
-                                            onExportHits = hitsVm::exportHits,
-                                            onInspectHit = { hit -> shellVm.openDialog(ActiveDialog.InspectHit(hit)) },
-                                            onCopyHit = hitsVm::copyHit,
-                                            onDeleteHit = hitsVm::deleteHit,
-                                            onClearAll = hitsVm::clearAll,
-                                            modifier = Modifier.fillMaxSize()
+                                        MainTab.HITS_DB -> HitsDbRoute(
+                                            hitsVm = hitsVm,
+                                            shellVm = shellVm
                                         )
 
-                                        MainTab.TOOLS -> ToolsScreen(
-                                            tools = toolsState,
-                                            onSelectSection = toolsVm::selectSection,
-                                            onCleanerInputChange = toolsVm::updateCleanerInput,
-                                            onToggleCleanerDuplicates = toolsVm::toggleCleanerDuplicates,
-                                            onToggleCleanerTrim = toolsVm::toggleCleanerTrim,
-                                            onToggleCleanerEmpty = toolsVm::toggleCleanerEmpty,
-                                            onRunCleaner = toolsVm::runListCleaner,
-                                            onSaveCleanedAsWordlist = toolsVm::saveCleanedAsWordlist,
-                                            onFormatterInputChange = toolsVm::updateFormatterInput,
-                                            onFormatterSeparatorChange = toolsVm::updateFormatterSeparator,
-                                            onRunFormatter = toolsVm::runComboFormatter,
-                                            onSaveFormattedAsWordlist = toolsVm::saveFormattedAsWordlist,
-                                            onRegexInputsChange = toolsVm::updateRegexInputs,
-                                            onHashInputChange = toolsVm::updateHashInput,
-                                            onNativeFieldsChange = toolsVm::updateNativeDiagnosticFields,
-                                            onRunNativeScannerTest = toolsVm::runNativeScannerTest,
-                                            onProbeUrlChange = toolsVm::updateProbeUrl,
-                                            onRunNetworkProbe = toolsVm::runNetworkProbe,
-                                            onCopyText = toolsVm::copyText,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        MainTab.TOOLS -> ToolsRoute(toolsVm = toolsVm)
 
-                                        MainTab.SETTINGS -> SettingsScreen(
-                                            settings = settingsState,
-                                            onSelectSection = settingsVm::selectSection,
-                                            onToggleKeepAwake = settingsVm::toggleKeepAwake,
-                                            onToggleAutoSave = settingsVm::toggleAutoSave,
-                                            onToggleIgnoreEmpty = settingsVm::toggleIgnoreEmpty,
-                                            onToggleTimestamps = settingsVm::toggleTimestamps,
-                                            onTimeoutDraft = settingsVm::updateTimeoutDraft,
-                                            onTimeoutCommit = { settingsVm.commitTimeout() },
-                                            onMaxRetriesDraft = settingsVm::updateMaxRetriesDraft,
-                                            onMaxRetriesCommit = { settingsVm.commitMaxRetries() },
-                                            onProxyJudgeUrlChange = settingsVm::updateProxyJudgeUrl,
-                                            onToggleSoundOnHit = settingsVm::toggleSoundOnHit,
-                                            onToggleSoundOnFinish = settingsVm::toggleSoundOnFinish,
-                                            onTestHitSound = settingsVm::testHitSound,
-                                            onTestFinishSound = settingsVm::testFinishSound,
-                                            onSelectThemeMode = settingsVm::selectThemeMode,
-                                            onToggleDynamicColor = settingsVm::toggleDynamicColor,
-                                            onSelectAccentColor = settingsVm::selectAccentColor,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        MainTab.SETTINGS -> SettingsRoute(settingsVm = settingsVm)
 
                                         MainTab.ABOUT -> AboutScreen(
                                             shellState = shellState,
@@ -508,34 +363,316 @@ fun OpenBulletApp(
                 }
             }
 
-            OpenBulletDialogHost(
+            ScopedOpenBulletDialogHost(
                 activeDialog = activeDialog,
-                currentStartLine = runnerState.startLine,
-                maxStartLine = (runnerState.selectedWordlist?.lineCount ?: 1000).coerceAtLeast(1),
-                currentBotsCount = runnerState.botsCount,
-                configs = configsState.configs,
-                wordlists = wordlistsState.wordlists,
-                onDismiss = shellVm::dismissDialog,
-                onSelectConfig = runnerVm::selectConfig,
-                onSelectWordlist = runnerVm::selectWordlist,
-                onUpdateStartLine = { runnerVm.commitStartLine(it) },
-                onUpdateBotsCount = { runnerVm.commitBotsCount(it) },
-                onOpenNewConfigDialog = {
-                    shellVm.dismissDialog()
-                    shellVm.selectTab(MainTab.CONFIGS)
-                    configsVm.openEditor(null)
-                },
-                onOpenAddWordlistDialog = { shellVm.openDialog(ActiveDialog.AddWordlist) },
-                onCreateConfig = configsVm::addConfig,
-                onImportConfigPayload = configsVm::importConfigPayload,
-                onImportConfigFromUrl = configsVm::importConfigFromUrl,
-                onCreateWordlist = wordlistsVm::addWordlist,
-                onImportProxies = proxiesVm::addProxies,
-                onImportProxiesFromUrl = proxiesVm::importProxiesFromUrl,
-                onShowMessage = shellVm::showMessage
+                shellVm = shellVm,
+                runnerVm = runnerVm,
+                configsVm = configsVm,
+                wordlistsVm = wordlistsVm,
+                proxiesVm = proxiesVm
             )
         }
     }
+}
+
+@Composable
+private fun ConfigEditorRoute(
+    configsVm: ConfigsViewModel,
+    shellVm: AppShellViewModel
+) {
+    val configsState by configsVm.uiState.collectAsStateWithLifecycle()
+    val openEditor = configsState.editor ?: return
+    ConfigEditorScreen(
+        editorState = openEditor,
+        usableProxyCount = configsState.usableProxyCount,
+        onBack = configsVm::closeEditor,
+        onMetadataChange = configsVm::updateEditorMetadata,
+        onExecutionSettingsChange = configsVm::updateEditorExecutionSettings,
+        onApplyPreset = configsVm::applyPresetToEditor,
+        onSelectSubTab = configsVm::selectEditorSubTab,
+        onAddBlock = configsVm::addBlockToEditor,
+        onUpdateBlock = configsVm::updateBlockInEditor,
+        onMoveBlock = configsVm::moveBlockInEditor,
+        onDeleteBlock = configsVm::deleteBlockFromEditor,
+        onRawScriptChange = configsVm::updateEditorRawScript,
+        onDebugInputChange = configsVm::updateEditorDebugInputs,
+        onRunDebug = configsVm::runConfigDebug,
+        onExportLoli = configsVm::exportActiveEditorLoli,
+        onSave = { loadInRunner ->
+            val loaded = configsVm.saveEditedConfig(loadInRunner)
+            if (loaded) shellVm.selectTab(MainTab.RUNNER)
+        },
+        onCopyFeedback = shellVm::showMessage,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun RunnerRoute(
+    runnerVm: RunnerViewModel,
+    shellVm: AppShellViewModel,
+    runWithNotificationPermission: (() -> Unit) -> Unit
+) {
+    val runnerState by runnerVm.uiState.collectAsStateWithLifecycle()
+    RunnerScreen(
+        state = runnerState,
+        onStartLineDraft = runnerVm::updateStartLineDraft,
+        onStartLineCommit = runnerVm::commitStartLine,
+        onBotsDraft = runnerVm::updateBotsCountDraft,
+        onBotsCommit = runnerVm::commitBotsCount,
+        onEditStartClick = { shellVm.openDialog(ActiveDialog.EditStartLine) },
+        onEditBotsClick = { shellVm.openDialog(ActiveDialog.EditBotsCount) },
+        onProxyModeSelect = runnerVm::selectProxyMode,
+        onStartStopClick = {
+            if (runnerState.isRunning || runnerState.isPaused) {
+                runnerVm.toggleStartStop()
+            } else {
+                runWithNotificationPermission { runnerVm.toggleStartStop() }
+            }
+        },
+        onPauseResumeClick = {
+            if (runnerState.isRunning) {
+                runnerVm.pauseOrResumeRunner()
+            } else {
+                runWithNotificationPermission { runnerVm.pauseOrResumeRunner() }
+            }
+        },
+        onResultTabSelect = runnerVm::selectResultTab,
+        onInspectResultRow = { row -> shellVm.openDialog(ActiveDialog.InspectResult(row)) },
+        onOpenConfigDialog = { shellVm.openDialog(ActiveDialog.SelectConfig) },
+        onOpenWordlistDialog = { shellVm.openDialog(ActiveDialog.SelectWordlist) },
+        onLoadStarterSample = runnerVm::loadStarterSample,
+        onClearConsole = runnerVm::clearConsoleLogs,
+        onCopyConsole = { shellVm.showMessage("Copied console output") },
+        onBackClick = {
+            shellVm.navigateBack(
+                hasOpenEditor = false,
+                closeEditor = {}
+            )
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun ProxiesRoute(
+    proxiesVm: ProxiesViewModel,
+    shellVm: AppShellViewModel,
+    runWithNotificationPermission: (() -> Unit) -> Unit
+) {
+    val proxiesState by proxiesVm.uiState.collectAsStateWithLifecycle()
+    ProxiesScreen(
+        state = proxiesState,
+        onProtocolFilterChange = proxiesVm::setProtocolFilter,
+        onStatusFilterChange = proxiesVm::setStatusFilter,
+        onAddClick = { shellVm.openDialog(ActiveDialog.AddProxies) },
+        onToggleCheckProxies = {
+            if (proxiesState.isCheckingProxies) {
+                proxiesVm.toggleCheckProxies()
+            } else {
+                runWithNotificationPermission { proxiesVm.toggleCheckProxies() }
+            }
+        },
+        onRemoveBad = proxiesVm::removeBadAndBanned,
+        onExportProxies = proxiesVm::exportProxies,
+        onDeleteProxy = proxiesVm::deleteProxy,
+        onClearAll = proxiesVm::clearAll,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun WordlistsRoute(
+    wordlistsVm: WordlistsViewModel,
+    shellVm: AppShellViewModel
+) {
+    val wordlistsState by wordlistsVm.uiState.collectAsStateWithLifecycle()
+    WordlistsScreen(
+        state = wordlistsState,
+        onAddClick = { shellVm.openDialog(ActiveDialog.AddWordlist) },
+        onSelectForRunner = { list ->
+            wordlistsVm.selectForRunner(list)
+            shellVm.selectTab(MainTab.RUNNER)
+        },
+        onDeleteWordlist = wordlistsVm::deleteWordlist,
+        onClearAll = wordlistsVm::clearAll,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun ConfigsRoute(
+    configsVm: ConfigsViewModel,
+    shellVm: AppShellViewModel
+) {
+    val configsState by configsVm.uiState.collectAsStateWithLifecycle()
+    ConfigsScreen(
+        state = configsState,
+        onSearchQueryChange = configsVm::updateSearchQuery,
+        onCategoryFilterChange = configsVm::setCategoryFilter,
+        onNewConfigClick = { configsVm.openEditor(null) },
+        onImportConfigClick = { shellVm.openDialog(ActiveDialog.ImportConfig) },
+        onDuplicateConfig = configsVm::duplicateConfig,
+        onExportConfigLoli = { cfg ->
+            configsVm.exportSingleConfig(cfg, com.example.network.ConfigExportFormat.LOLI)
+        },
+        onExportConfigJson = { cfg ->
+            configsVm.exportSingleConfig(cfg, com.example.network.ConfigExportFormat.JSON)
+        },
+        onExportAllJson = configsVm::exportAllConfigsJson,
+        onEditConfig = { configsVm.openEditor(it) },
+        onSelectPreview = configsVm::selectPreview,
+        onUseInRunner = { cfg ->
+            configsVm.useInRunner(cfg)
+            shellVm.selectTab(MainTab.RUNNER)
+        },
+        onDeleteConfig = configsVm::deleteConfig,
+        onCopyScriptFeedback = { shellVm.showMessage("Copied LoliScript to clipboard") },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun HitsDbRoute(
+    hitsVm: HitsDbViewModel,
+    shellVm: AppShellViewModel
+) {
+    val hitsState by hitsVm.uiState.collectAsStateWithLifecycle()
+    HitsDbScreen(
+        state = hitsState,
+        onSearchChange = hitsVm::updateSearchQuery,
+        onTypeFilterChange = hitsVm::setTypeFilter,
+        onExportHits = hitsVm::exportHits,
+        onInspectHit = { hit -> shellVm.openDialog(ActiveDialog.InspectHit(hit)) },
+        onCopyHit = hitsVm::copyHit,
+        onDeleteHit = hitsVm::deleteHit,
+        onClearAll = hitsVm::clearAll,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun ToolsRoute(toolsVm: ToolsViewModel) {
+    val toolsState by toolsVm.uiState.collectAsStateWithLifecycle()
+    ToolsScreen(
+        tools = toolsState,
+        onSelectSection = toolsVm::selectSection,
+        onCleanerInputChange = toolsVm::updateCleanerInput,
+        onToggleCleanerDuplicates = toolsVm::toggleCleanerDuplicates,
+        onToggleCleanerTrim = toolsVm::toggleCleanerTrim,
+        onToggleCleanerEmpty = toolsVm::toggleCleanerEmpty,
+        onRunCleaner = toolsVm::runListCleaner,
+        onSaveCleanedAsWordlist = toolsVm::saveCleanedAsWordlist,
+        onFormatterInputChange = toolsVm::updateFormatterInput,
+        onFormatterSeparatorChange = toolsVm::updateFormatterSeparator,
+        onRunFormatter = toolsVm::runComboFormatter,
+        onSaveFormattedAsWordlist = toolsVm::saveFormattedAsWordlist,
+        onRegexInputsChange = toolsVm::updateRegexInputs,
+        onHashInputChange = toolsVm::updateHashInput,
+        onNativeFieldsChange = toolsVm::updateNativeDiagnosticFields,
+        onRunNativeScannerTest = toolsVm::runNativeScannerTest,
+        onProbeUrlChange = toolsVm::updateProbeUrl,
+        onRunNetworkProbe = toolsVm::runNetworkProbe,
+        onCopyText = toolsVm::copyText,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun SettingsRoute(settingsVm: SettingsViewModel) {
+    val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
+    SettingsScreen(
+        settings = settingsState,
+        onSelectSection = settingsVm::selectSection,
+        onToggleKeepAwake = settingsVm::toggleKeepAwake,
+        onToggleAutoSave = settingsVm::toggleAutoSave,
+        onToggleIgnoreEmpty = settingsVm::toggleIgnoreEmpty,
+        onToggleTimestamps = settingsVm::toggleTimestamps,
+        onTimeoutDraft = settingsVm::updateTimeoutDraft,
+        onTimeoutCommit = { settingsVm.commitTimeout() },
+        onMaxRetriesDraft = settingsVm::updateMaxRetriesDraft,
+        onMaxRetriesCommit = { settingsVm.commitMaxRetries() },
+        onProxyJudgeUrlChange = settingsVm::updateProxyJudgeUrl,
+        onToggleSoundOnHit = settingsVm::toggleSoundOnHit,
+        onToggleSoundOnFinish = settingsVm::toggleSoundOnFinish,
+        onTestHitSound = settingsVm::testHitSound,
+        onTestFinishSound = settingsVm::testFinishSound,
+        onSelectThemeMode = settingsVm::selectThemeMode,
+        onToggleDynamicColor = settingsVm::toggleDynamicColor,
+        onSelectAccentColor = settingsVm::selectAccentColor,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun ScopedOpenBulletDialogHost(
+    activeDialog: ActiveDialog,
+    shellVm: AppShellViewModel,
+    runnerVm: RunnerViewModel,
+    configsVm: ConfigsViewModel,
+    wordlistsVm: WordlistsViewModel,
+    proxiesVm: ProxiesViewModel
+) {
+    if (activeDialog == ActiveDialog.None) return
+
+    val needsRunnerSlice = activeDialog == ActiveDialog.EditStartLine || activeDialog == ActiveDialog.EditBotsCount
+    val currentStartLine = if (needsRunnerSlice) {
+        remember(runnerVm) {
+            runnerVm.uiState.map { it.startLine }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = runnerVm.uiState.value.startLine).value
+    } else 1
+    val maxStartLine = if (activeDialog == ActiveDialog.EditStartLine) {
+        remember(runnerVm) {
+            runnerVm.uiState
+                .map { (it.selectedWordlist?.lineCount ?: RunnerViewModel.DEFAULT_MAX_START_LINE).coerceAtLeast(1) }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(
+            initialValue = (runnerVm.uiState.value.selectedWordlist?.lineCount ?: RunnerViewModel.DEFAULT_MAX_START_LINE)
+                .coerceAtLeast(1)
+        ).value
+    } else RunnerViewModel.DEFAULT_MAX_START_LINE
+    val currentBotsCount = if (activeDialog == ActiveDialog.EditBotsCount) {
+        remember(runnerVm) {
+            runnerVm.uiState.map { it.botsCount }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = runnerVm.uiState.value.botsCount).value
+    } else 1
+    val configs = if (activeDialog == ActiveDialog.SelectConfig) {
+        remember(configsVm) {
+            configsVm.uiState.map { it.configs }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = configsVm.uiState.value.configs).value
+    } else emptyList()
+    val wordlists = if (activeDialog == ActiveDialog.SelectWordlist) {
+        remember(wordlistsVm) {
+            wordlistsVm.uiState.map { it.wordlists }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = wordlistsVm.uiState.value.wordlists).value
+    } else emptyList()
+
+    OpenBulletDialogHost(
+        activeDialog = activeDialog,
+        currentStartLine = currentStartLine,
+        maxStartLine = maxStartLine,
+        currentBotsCount = currentBotsCount,
+        configs = configs,
+        wordlists = wordlists,
+        onDismiss = shellVm::dismissDialog,
+        onSelectConfig = runnerVm::selectConfig,
+        onSelectWordlist = runnerVm::selectWordlist,
+        onUpdateStartLine = { runnerVm.commitStartLine(it) },
+        onUpdateBotsCount = { runnerVm.commitBotsCount(it) },
+        onOpenNewConfigDialog = {
+            shellVm.dismissDialog()
+            shellVm.selectTab(MainTab.CONFIGS)
+            configsVm.openEditor(null)
+        },
+        onOpenAddWordlistDialog = { shellVm.openDialog(ActiveDialog.AddWordlist) },
+        onCreateConfig = configsVm::addConfig,
+        onImportConfigPayload = configsVm::importConfigPayload,
+        onImportConfigFromUrl = configsVm::importConfigFromUrl,
+        onCreateWordlist = wordlistsVm::addWordlist,
+        onImportProxies = proxiesVm::addProxies,
+        onImportProxiesFromUrl = proxiesVm::importProxiesFromUrl,
+        onShowMessage = shellVm::showMessage
+    )
 }
 
 @Preview(showBackground = true, widthDp = 960, heightDp = 640)

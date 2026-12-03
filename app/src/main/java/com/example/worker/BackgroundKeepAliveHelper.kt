@@ -21,8 +21,8 @@ object BackgroundKeepAliveHelper {
     const val CHANNEL_ID = "openbullet_runner_channel"
     const val RUNNER_NOTIFICATION_ID = 1001
     const val PROXY_CHECK_NOTIFICATION_ID = 1002
-    private const val WAKE_LOCK_TAG = "com.example:OpenBulletRunnerWakeLock"
-    private const val WIFI_LOCK_TAG = "com.example:OpenBulletRunnerWifiLock"
+    private const val WAKE_LOCK_SUFFIX = ":OpenBulletRunnerWakeLock"
+    private const val WIFI_LOCK_SUFFIX = ":OpenBulletRunnerWifiLock"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -106,15 +106,16 @@ object BackgroundKeepAliveHelper {
     ): T {
         if (!enabled) return block()
 
-        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val appCtx = context.applicationContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = runCatching {
-            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${appCtx.packageName}$WAKE_LOCK_SUFFIX")?.apply {
                 setReferenceCounted(false)
                 acquire(6L * 60L * 60L * 1000L) // Safety 6-hour max timeout
             }
         }.getOrNull()
 
-        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         @Suppress("DEPRECATION")
         val wifiLock = runCatching {
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -122,7 +123,7 @@ object BackgroundKeepAliveHelper {
             } else {
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            wm?.createWifiLock(mode, WIFI_LOCK_TAG)?.apply {
+            wm?.createWifiLock(mode, "${appCtx.packageName}$WIFI_LOCK_SUFFIX")?.apply {
                 setReferenceCounted(false)
                 acquire()
             }

@@ -544,15 +544,20 @@ class ProxiedTcpSocket(
         val effectiveTimeout = if (timeout > 0) timeout else defaultTimeoutMs
 
         val proxyEndpoint = InetSocketAddress(proxy.host.trim(), proxy.port)
-        super.connect(proxyEndpoint, effectiveTimeout)
+        try {
+            super.connect(proxyEndpoint, effectiveTimeout)
 
-        RawTcpProxyTunnel.establishTunnelOnSocket(
-            socket = this,
-            proxy = proxy,
-            targetHost = targetHost,
-            targetPort = targetPort,
-            timeoutMs = effectiveTimeout
-        )
+            RawTcpProxyTunnel.establishTunnelOnSocket(
+                socket = this,
+                proxy = proxy,
+                targetHost = targetHost,
+                targetPort = targetPort,
+                timeoutMs = effectiveTimeout
+            )
+        } catch (t: Throwable) {
+            runCatching { close() }
+            throw t
+        }
     }
 
     override fun getChannel(): SocketChannel? = null
@@ -566,6 +571,8 @@ class ProxiedTcpSocketFactory(
     private val proxy: ProxyItem,
     private val connectTimeoutMs: Int = 10_000
 ) : SocketFactory() {
+
+    private val normalizedHost = proxy.host.trim()
 
     override fun createSocket(): Socket =
         ProxiedTcpSocket(proxy = proxy, defaultTimeoutMs = connectTimeoutMs)
@@ -605,4 +612,25 @@ class ProxiedTcpSocketFactory(
             }
             connect(InetSocketAddress(address, port), connectTimeoutMs)
         }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ProxiedTcpSocketFactory) return false
+        return normalizedHost == other.normalizedHost &&
+            proxy.port == other.proxy.port &&
+            proxy.protocol == other.proxy.protocol &&
+            proxy.username == other.proxy.username &&
+            proxy.password == other.proxy.password &&
+            connectTimeoutMs == other.connectTimeoutMs
+    }
+
+    override fun hashCode(): Int {
+        var result = normalizedHost.hashCode()
+        result = 31 * result + proxy.port
+        result = 31 * result + proxy.protocol.hashCode()
+        result = 31 * result + proxy.username.hashCode()
+        result = 31 * result + proxy.password.hashCode()
+        result = 31 * result + connectTimeoutMs
+        return result
+    }
 }

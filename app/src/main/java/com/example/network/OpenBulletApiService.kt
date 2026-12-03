@@ -4,8 +4,6 @@ import com.example.BuildConfig
 import com.example.model.ProxyItem
 import com.example.model.ProxyProtocol
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import okhttp3.Cookie
@@ -89,9 +87,7 @@ object ProxyRemoteDns : okhttp3.Dns {
 object OpenBulletNetworkClient {
 
     private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
+        Moshi.Builder().build()
     }
 
     private val loggingInterceptor: HttpLoggingInterceptor by lazy {

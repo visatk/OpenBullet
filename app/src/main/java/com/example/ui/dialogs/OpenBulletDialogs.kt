@@ -37,7 +37,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -281,7 +283,7 @@ fun OpenBulletDialogHost(
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(8.dp))
                     ) {
-                        items(configs, key = { it.id }) { cfg ->
+                        items(configs, key = { it.id }, contentType = { "dialog_config_row" }) { cfg ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -337,7 +339,7 @@ fun OpenBulletDialogHost(
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(8.dp))
                     ) {
-                        items(wordlists, key = { it.id }) { list ->
+                        items(wordlists, key = { it.id }, contentType = { "dialog_wordlist_row" }) { list ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -420,14 +422,23 @@ fun OpenBulletDialogHost(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { needsProxies = !needsProxies }
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Checkbox) { needsProxies = !needsProxies }
+                        .padding(horizontal = 4.dp)
                 ) {
                     Checkbox(
                         checked = needsProxies,
-                        onCheckedChange = { needsProxies = it },
+                        onCheckedChange = null,
                         colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
                     )
-                    Text("Needs Proxies (DEF mode)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        "Needs Proxies (DEF mode)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
                 }
                 OutlinedTextField(
                     value = script,

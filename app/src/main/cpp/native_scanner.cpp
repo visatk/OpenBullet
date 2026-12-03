@@ -37,20 +37,79 @@ std::vector<std::string> toStringVector(JNIEnv* env, jobjectArray array) {
     for (jsize i = 0; i < len; ++i) {
         auto jstr = static_cast<jstring>(env->GetObjectArrayElement(array, i));
         if (jstr) {
+            const jsize utfLen = env->GetStringUTFLength(jstr);
             const char* chars = env->GetStringUTFChars(jstr, nullptr);
             if (chars) {
-                out.emplace_back(chars);
+                out.emplace_back(chars, static_cast<size_t>(utfLen));
                 env->ReleaseStringUTFChars(jstr, chars);
+            } else {
+                out.emplace_back();
             }
             env->DeleteLocalRef(jstr);
+        } else {
+            out.emplace_back();
         }
     }
     return out;
 }
 
+jint classifyResponsePackedInternal(
+    JNIEnv* env,
+    jstring jBody,
+    jobjectArray jSuccessKeys,
+    jobjectArray jCustomKeys,
+    jobjectArray jFailureKeys
+) {
+    if (!jBody) return 0;
+    const jsize bodyLen = env->GetStringUTFLength(jBody);
+    const char* bodyChars = env->GetStringUTFChars(jBody, nullptr);
+    if (!bodyChars) return 0;
+    std::string_view body(bodyChars, static_cast<size_t>(bodyLen));
+
+    auto failureKeys = toStringVector(env, jFailureKeys);
+    for (size_t i = 0; i < failureKeys.size(); ++i) {
+        if (containsCaseInsensitive(body, failureKeys[i])) {
+            env->ReleaseStringUTFChars(jBody, bodyChars);
+            return static_cast<jint>((3u << 24) | (static_cast<uint32_t>(i) & 0x00FFFFFFu));
+        }
+    }
+
+    auto successKeys = toStringVector(env, jSuccessKeys);
+    for (size_t i = 0; i < successKeys.size(); ++i) {
+        if (containsCaseInsensitive(body, successKeys[i])) {
+            env->ReleaseStringUTFChars(jBody, bodyChars);
+            return static_cast<jint>((1u << 24) | (static_cast<uint32_t>(i) & 0x00FFFFFFu));
+        }
+    }
+
+    auto customKeys = toStringVector(env, jCustomKeys);
+    for (size_t i = 0; i < customKeys.size(); ++i) {
+        if (containsCaseInsensitive(body, customKeys[i])) {
+            env->ReleaseStringUTFChars(jBody, bodyChars);
+            return static_cast<jint>((2u << 24) | (static_cast<uint32_t>(i) & 0x00FFFFFFu));
+        }
+    }
+
+    env->ReleaseStringUTFChars(jBody, bodyChars);
+    return 0;
+}
+
 }  // namespace
 
 extern "C" {
+
+// Returns: (outcome << 24) | (matchedIndex & 0xFFFFFF), where outcome is 1=HIT, 2=CUSTOM, 3=FAIL, 0=NONE
+JNIEXPORT jint JNICALL
+Java_com_example_nativeengine_NativeScannerBridge_nativeClassifyResponsePacked(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring jBody,
+    jobjectArray jSuccessKeys,
+    jobjectArray jCustomKeys,
+    jobjectArray jFailureKeys
+) {
+    return classifyResponsePackedInternal(env, jBody, jSuccessKeys, jCustomKeys, jFailureKeys);
+}
 
 // Returns: 1 = HIT (success), 2 = CUSTOM, 3 = FAIL, 0 = NONE/TO_CHECK
 JNIEXPORT jint JNICALL
@@ -62,37 +121,8 @@ Java_com_example_nativeengine_NativeScannerBridge_nativeClassifyResponse(
     jobjectArray jCustomKeys,
     jobjectArray jFailureKeys
 ) {
-    if (!jBody) return 0;
-    const char* bodyChars = env->GetStringUTFChars(jBody, nullptr);
-    if (!bodyChars) return 0;
-    std::string_view body(bodyChars);
-
-    auto failureKeys = toStringVector(env, jFailureKeys);
-    for (const auto& key : failureKeys) {
-        if (containsCaseInsensitive(body, key)) {
-            env->ReleaseStringUTFChars(jBody, bodyChars);
-            return 3;
-        }
-    }
-
-    auto successKeys = toStringVector(env, jSuccessKeys);
-    for (const auto& key : successKeys) {
-        if (containsCaseInsensitive(body, key)) {
-            env->ReleaseStringUTFChars(jBody, bodyChars);
-            return 1;
-        }
-    }
-
-    auto customKeys = toStringVector(env, jCustomKeys);
-    for (const auto& key : customKeys) {
-        if (containsCaseInsensitive(body, key)) {
-            env->ReleaseStringUTFChars(jBody, bodyChars);
-            return 2;
-        }
-    }
-
-    env->ReleaseStringUTFChars(jBody, bodyChars);
-    return 0;
+    jint packed = classifyResponsePackedInternal(env, jBody, jSuccessKeys, jCustomKeys, jFailureKeys);
+    return static_cast<jint>((static_cast<uint32_t>(packed) >> 24) & 0xFFu);
 }
 
 // Fast 64-bit FNV-1a hash + structural pair check
@@ -103,9 +133,10 @@ Java_com_example_nativeengine_NativeScannerBridge_nativeFastHashLine(
     jstring jLine
 ) {
     if (!jLine) return 0L;
+    const jsize lineLen = env->GetStringUTFLength(jLine);
     const char* chars = env->GetStringUTFChars(jLine, nullptr);
     if (!chars) return 0L;
-    uint64_t hash = fnv1a64(std::string_view(chars));
+    uint64_t hash = fnv1a64(std::string_view(chars, static_cast<size_t>(lineLen)));
     env->ReleaseStringUTFChars(jLine, chars);
     return static_cast<jlong>(hash);
 }

@@ -58,8 +58,7 @@ class ProxyRotationPool(
     }
 
     fun recordFailure(proxy: ProxyItem, httpCode: Int, nowMs: Long = System.currentTimeMillis()) {
-        val failTotal = (proxyFailures[proxy.id] ?: 0) + 1
-        proxyFailures[proxy.id] = failTotal
+        val failTotal = proxyFailures.merge(proxy.id, 1, Int::plus) ?: 1
         if (httpCode == 403 || httpCode == 429) {
             proxyCooldownUntil[proxy.id] = nowMs + BAN_COOLDOWN_MS
             pendingUpdates[proxy.id] = ProxyCheckUpdate(
@@ -306,12 +305,16 @@ class JobOrchestrator(
                     isCongestedOrRateLimited = isCongested
                 )
 
-                if (finalResult.outcomeType == "RETRY" && attempt < effectiveMaxRetries && shouldContinue()) {
-                    retriesCount.incrementAndGet()
+                if (finalResult.outcomeType == "RETRY") {
                     if (usedProxy != null) {
                         proxyPool.recordFailure(usedProxy, finalResult.httpCode)
                     }
-                    attempt++
+                    if (attempt < effectiveMaxRetries && shouldContinue()) {
+                        retriesCount.incrementAndGet()
+                        attempt++
+                    } else {
+                        break
+                    }
                 } else {
                     break
                 }

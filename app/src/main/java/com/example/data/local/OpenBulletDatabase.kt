@@ -88,7 +88,7 @@ abstract class OpenBulletDatabase : RoomDatabase() {
                     "openbullet_workstation.db"
                 )
                     .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration(true)
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
                     .also { instance = it }
             }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <include domain="database" path="openbullet_workstation.db" />
-    <include domain="file" path="wordlists/" />
+    <exclude domain="database" path="openbullet_workstation.db" />
     <exclude domain="database" path="openbullet_workstation.db-wal" />
     <exclude domain="database" path="openbullet_workstation.db-shm" />
+    <exclude domain="file" path="wordlists/" />
 </full-backup-content>

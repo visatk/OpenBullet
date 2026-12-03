@@ -1,5 +1,6 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
 import java.util.UUID
 
 enum class MainTab(val title: String) {
@@ -58,6 +59,7 @@ enum class AppThemeMode(val label: String) {
     LIGHT("Light")
 }
 
+@Immutable
 data class WorkerRow(
     val id: Int,
     val data: String,
@@ -66,6 +68,7 @@ data class WorkerRow(
     val outcomeType: String = "RUNNING"
 )
 
+@Immutable
 data class ResultRow(
     val time: String,
     val data: String,
@@ -78,6 +81,7 @@ data class ResultRow(
 /**
  * Part 1 of a Multi-Part Config: Descriptive identity & authoring metadata.
  */
+@Immutable
 data class ConfigMetadata(
     val name: String,
     val author: String = "LocalUser",
@@ -91,6 +95,7 @@ data class ConfigMetadata(
  * Part 2 of a Multi-Part Config: Runtime automation, parallelization (DoP), proxy rotation,
  * and HTTP/TCP execution settings embedded within the config.
  */
+@Immutable
 data class ConfigExecutionSettings(
     val wordlistType: String = "Mail:Pass",
     val needsProxies: Boolean = true,
@@ -104,6 +109,7 @@ data class ConfigExecutionSettings(
 /**
  * Part 3 of a Multi-Part Config: Executable LoliScript source and parsed block pipeline.
  */
+@Immutable
 data class ConfigScriptLogic(
     val rawScript: String,
     val blocks: List<ConfigBlock>
@@ -112,6 +118,7 @@ data class ConfigScriptLogic(
 /**
  * Multi-Part Config domain object combining [ConfigMetadata], [ConfigExecutionSettings], and [ConfigScriptLogic].
  */
+@Immutable
 data class ConfigItem(
     val id: String,
     val name: String,
@@ -151,6 +158,7 @@ data class ConfigItem(
         )
 }
 
+@Immutable
 data class WordlistItem(
     val id: String,
     val name: String,
@@ -163,6 +171,7 @@ data class WordlistItem(
     val lineCount: Int get() = maxOf(lines.size, storedLineCount)
 }
 
+@Immutable
 data class ProxyItem(
     val id: String,
     val host: String,
@@ -177,6 +186,7 @@ data class ProxyItem(
     val hasAuth: Boolean get() = username.isNotBlank() || password.isNotBlank()
 }
 
+@Immutable
 data class HitDbItem(
     val id: String,
     val date: String,
@@ -187,6 +197,7 @@ data class HitDbItem(
     val capturedData: String
 )
 
+@Immutable
 data class RunnerStats(
     val dataTotal: Int = 0,
     val dataHits: Int = 0,
@@ -204,6 +215,7 @@ data class RunnerStats(
     val credit: String = "$0"
 )
 
+@Immutable
 data class SettingsState(
     val activeSection: SettingsSection = SettingsSection.GENERAL,
     val requestTimeoutSec: Int = 10,
@@ -243,9 +255,11 @@ enum class ScriptFunctionType(val label: String, val loliKeyword: String) {
     LOWERCASE("Lowercase", "LOWERCASE")
 }
 
+@Immutable
 sealed interface ConfigBlock {
     val id: String
 
+    @Immutable
     data class RequestBlock(
         override val id: String,
         val method: String = "GET",
@@ -256,6 +270,7 @@ sealed interface ConfigBlock {
         val followRedirects: Boolean = true
     ) : ConfigBlock
 
+    @Immutable
     data class ParseBlock(
         override val id: String,
         val sourceVar: String = "<SOURCE>",
@@ -266,6 +281,7 @@ sealed interface ConfigBlock {
         val isCapture: Boolean = true
     ) : ConfigBlock
 
+    @Immutable
     data class KeyCheckBlock(
         override val id: String,
         val successKeys: List<String> = listOf("HTTP/200"),
@@ -274,6 +290,7 @@ sealed interface ConfigBlock {
         val retryKeys: List<String> = listOf("HTTP/429", "Too Many Requests", "Cloudflare")
     ) : ConfigBlock
 
+    @Immutable
     data class FunctionBlock(
         override val id: String,
         val functionType: ScriptFunctionType = ScriptFunctionType.BASE64_ENCODE,
@@ -282,6 +299,7 @@ sealed interface ConfigBlock {
     ) : ConfigBlock
 }
 
+@Immutable
 data class ConfigDebugResult(
     val outcomeType: String,
     val statusLabel: String,
@@ -294,6 +312,7 @@ data class ConfigDebugResult(
     val responseBodyPreview: String
 )
 
+@Immutable
 data class ConfigEditorState(
     val configId: String,
     val isNew: Boolean = true,
@@ -319,6 +338,7 @@ data class ConfigEditorState(
     val hasUnsavedChanges: Boolean = false
 )
 
+@Immutable
 data class ToolsState(
     val activeSection: ToolsSection = ToolsSection.CLEANER,
     val cleanerInput: String = "",
@@ -373,6 +393,7 @@ enum class WorkExecutionState {
     CANCELLED
 }
 
+@Immutable
 data class RunnerWorkSnapshot(
     val workId: String = "",
     val state: WorkExecutionState = WorkExecutionState.IDLE,
@@ -393,12 +414,14 @@ data class RunnerWorkSnapshot(
     val logLine: String? = null
 )
 
+@Immutable
 data class ProxyCheckWorkSnapshot(
     val state: WorkExecutionState = WorkExecutionState.IDLE,
     val checked: Int = 0,
     val total: Int = 0
 )
 
+@Immutable
 data class RunnerSessionSnapshot(
     val configId: String = "",
     val wordlistId: String = "",
@@ -417,6 +440,7 @@ data class RunnerSessionSnapshot(
     val lastStatusLog: String = ""
 )
 
+@Immutable
 data class PersistedSettingsSnapshot(
     val requestTimeoutSec: Int = 10,
     val maxRetries: Int = 3,
@@ -437,6 +461,7 @@ data class PersistedSettingsSnapshot(
     val selectedWordlistId: String? = null
 )
 
+@Immutable
 data class AppShellUiState(
     val activeTab: MainTab = MainTab.RUNNER,
     val tabHistory: List<MainTab> = emptyList(),
@@ -453,6 +478,7 @@ data class AppShellUiState(
     val nativeEngineBanner: String = ""
 )
 
+@Immutable
 data class RunnerUiState(
     val startLine: Int = 1,
     val botsCount: Int = 1,
@@ -478,6 +504,7 @@ data class RunnerUiState(
     val nativeEngineBanner: String = ""
 )
 
+@Immutable
 data class ProxiesUiState(
     val proxies: List<ProxyItem> = emptyList(),
     val filteredProxies: List<ProxyItem> = emptyList(),
@@ -494,11 +521,13 @@ data class ProxiesUiState(
     val isImportingFromUrl: Boolean = false
 )
 
+@Immutable
 data class WordlistsUiState(
     val wordlists: List<WordlistItem> = emptyList(),
     val selectedWordlistId: String? = null
 )
 
+@Immutable
 data class ConfigsUiState(
     val configs: List<ConfigItem> = emptyList(),
     val filteredConfigs: List<ConfigItem> = emptyList(),
@@ -512,6 +541,7 @@ data class ConfigsUiState(
     val isImportingFromUrl: Boolean = false
 )
 
+@Immutable
 data class HitsDbUiState(
     val hits: List<HitDbItem> = emptyList(),
     val filteredHits: List<HitDbItem> = emptyList(),

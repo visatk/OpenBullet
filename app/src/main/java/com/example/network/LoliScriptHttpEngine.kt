@@ -965,14 +965,26 @@ object HttpExecutionEngine {
         }
     }
 
+    private val hexDigits = "0123456789abcdef".toCharArray()
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            chars[i * 2] = hexDigits[v ushr 4]
+            chars[i * 2 + 1] = hexDigits[v and 0x0F]
+        }
+        return String(chars)
+    }
+
     private fun runScriptFunction(type: ScriptFunctionType, input: String): String {
         return when (type) {
-            ScriptFunctionType.SHA256 -> MessageDigest.getInstance("SHA-256")
-                .digest(input.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-            ScriptFunctionType.MD5 -> MessageDigest.getInstance("MD5")
-                .digest(input.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
+            ScriptFunctionType.SHA256 -> bytesToHex(
+                MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            )
+            ScriptFunctionType.MD5 -> bytesToHex(
+                MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+            )
             ScriptFunctionType.BASE64_ENCODE ->
                 input.encodeUtf8().base64()
             ScriptFunctionType.BASE64_DECODE ->

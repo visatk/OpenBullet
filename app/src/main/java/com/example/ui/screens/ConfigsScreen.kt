@@ -368,7 +368,7 @@ private fun ConfigTablePanel(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 84.dp)
                 ) {
-                    items(configs, key = { it.id }) { cfg ->
+                    items(configs, key = { it.id }, contentType = { "config_row" }) { cfg ->
                         val active = cfg.id == selectedId
                         Row(
                             modifier = Modifier

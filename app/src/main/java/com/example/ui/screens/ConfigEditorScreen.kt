@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -47,8 +48,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -386,19 +389,24 @@ fun ConfigEditorScreen(
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable {
-                                onMetadataChange(null, null, null, null, !editorState.needsProxies, null, null)
-                            }
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Checkbox) {
+                                    onMetadataChange(null, null, null, null, !editorState.needsProxies, null, null)
+                                }
+                                .padding(horizontal = 4.dp)
                         ) {
                             Checkbox(
                                 checked = editorState.needsProxies,
-                                onCheckedChange = { onMetadataChange(null, null, null, null, it, null, null) },
+                                onCheckedChange = null,
                                 colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
                             )
                             Text(
                                 "Needs Proxies",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(start = 6.dp)
                             )
                         }
                     }
@@ -556,17 +564,24 @@ fun ConfigEditorScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable { onDebugInputChange(null, !editorState.debugUseProxy) }
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.Checkbox) {
+                                            onDebugInputChange(null, !editorState.debugUseProxy)
+                                        }
+                                        .padding(horizontal = 4.dp)
                                 ) {
                                     Checkbox(
                                         checked = editorState.debugUseProxy,
-                                        onCheckedChange = { onDebugInputChange(null, it) },
+                                        onCheckedChange = null,
                                         colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
                                     )
                                     Text(
                                         text = "Use Proxy ($usableProxyCount usable)",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(start = 6.dp)
                                     )
                                 }
 

@@ -212,7 +212,7 @@ fun HitsDbScreen(
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize()) {
-                        items(filtered, key = { it.id }) { hit ->
+                        items(filtered, key = { it.id }, contentType = { "hit_row" }) { hit ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -720,5 +720,135 @@ class ViewModelsUnitTest {
         assertEquals(1, runnerVm.uiState.value.filteredResultRows.size)
         assertEquals("c@d.com:2", runnerVm.uiState.value.filteredResultRows.first().data)
     }
+
+    @Test
+    fun `runnerViewModel restores pause checkpoint across process death and deduplicates repeated packets`() = runTest {
+        val repo = FakeOpenBulletRepository()
+        val sound = FakeSoundNotifier()
+        val cfg = ConfigItem("c-pd", "ProcessDeath Cfg", "Author", "Auth", "Mail:Pass", false, "2026-12-02", "KEYCHECK")
+        val list = WordlistItem("w-pd", "combos.txt", "files://w-pd.txt", "Mail:Pass", listOf("a:1", "b:2", "c:3", "d:4"), "Check")
+        repo.saveConfig(cfg)
+        repo.saveWordlist(list)
+        repo.saveSettings { it.copy(selectedConfigId = cfg.id, selectedWordlistId = list.id) }
+
+        val savedState = SavedStateHandle()
+        val initialVm = RunnerViewModel(
+            repository = repo,
+            soundNotifier = sound,
+            savedStateHandle = savedState
+        )
+        advanceUntilIdle()
+
+        repo.runnerWorkState.value = RunnerWorkSnapshot(
+            workId = "work-pd-1",
+            state = WorkExecutionState.RUNNING,
+            progressCurrent = 2,
+            progressTotal = 4,
+            hits = 1
+        )
+        advanceUntilIdle()
+
+        initialVm.pauseOrResumeRunner()
+        advanceUntilIdle()
+        assertTrue(initialVm.uiState.value.isPaused)
+        assertEquals(3, initialVm.uiState.value.startLine)
+
+        // Simulate process recreation keeping the same SavedStateHandle and cancelled WorkInfo
+        repo.runnerWorkState.value = RunnerWorkSnapshot(
+            workId = "work-pd-1",
+            state = WorkExecutionState.CANCELLED,
+            progressCurrent = 2,
+            progressTotal = 4
+        )
+        val restoredVm = RunnerViewModel(
+            repository = repo,
+            soundNotifier = sound,
+            savedStateHandle = savedState
+        )
+        advanceUntilIdle()
+        assertTrue(restoredVm.uiState.value.isPaused)
+        assertEquals(3, restoredVm.uiState.value.startLine)
+
+        // Identical result packet emitted twice should not duplicate rows
+        val packed = com.example.viewmodel.RunnerPacketHelper.packWithByteBudget(
+            entries = listOf(listOf("10:00:00", "a:1", "DIRECT", "OK", ResultTab.HITS.name).joinToString("\u001F")),
+            maxBytes = 4096
+        )
+        repo.runnerWorkState.value = RunnerWorkSnapshot(
+            workId = "work-pd-2",
+            state = WorkExecutionState.RUNNING,
+            progressCurrent = 1,
+            progressTotal = 4,
+            hits = 1,
+            resultsPacked = packed
+        )
+        advanceUntilIdle()
+        assertEquals(1, restoredVm.uiState.value.resultRows.size)
+
+        // Emitting identical packet across restored VM instance with same packet still deduplicates by ID
+        val restoredVm2 = RunnerViewModel(
+            repository = repo,
+            soundNotifier = sound,
+            savedStateHandle = savedState
+        )
+        advanceUntilIdle()
+        assertEquals(1, restoredVm2.uiState.value.resultRows.size)
+    }
+
+    @Test
+    fun `configsViewModel restores open editor draft across process death via SavedStateHandle`() = runTest {
+        val repo = FakeOpenBulletRepository()
+        val dispatchers = TestDispatcherProvider(testDispatcher)
+        val savedState = SavedStateHandle()
+
+        val originalVm = ConfigsViewModel(
+            repository = repo,
+            exportFormatterUseCase = ExportFormatterUseCase(),
+            dispatchers = dispatchers,
+            savedStateHandle = savedState
+        )
+        advanceUntilIdle()
+
+        originalVm.openEditor(null)
+        originalVm.updateEditorMetadata(
+            name = "Restored Draft",
+            author = "Engineer",
+            category = "API",
+            wordlistType = "User:Pass",
+            needsProxies = false,
+            version = "2.1.0",
+            description = "Survives process death"
+        )
+        originalVm.selectEditorSubTab(com.example.model.ConfigEditorSubTab.SCRIPT)
+        originalVm.updateEditorRawScript(
+            """
+            REQUEST GET "https://example.com/api"
+            KEYCHECK
+              KEYCHAIN Success OR
+                KEY "HTTP/200"
+            """.trimIndent()
+        )
+        originalVm.updateEditorDebugInputs(testData = "alice:bob", useProxy = true)
+
+        val recreatedVm = ConfigsViewModel(
+            repository = repo,
+            exportFormatterUseCase = ExportFormatterUseCase(),
+            dispatchers = dispatchers,
+            savedStateHandle = savedState
+        )
+        advanceUntilIdle()
+
+        val restoredEditor = recreatedVm.uiState.value.editor
+        assertNotNull(restoredEditor)
+        assertEquals("Restored Draft", restoredEditor?.name)
+        assertEquals("Engineer", restoredEditor?.author)
+        assertEquals("API", restoredEditor?.category)
+        assertEquals("2.1.0", restoredEditor?.version)
+        assertEquals(false, restoredEditor?.needsProxies)
+        assertEquals(true, restoredEditor?.hasUnsavedChanges)
+        assertEquals("alice:bob", restoredEditor?.testDataInput)
+        assertEquals(true, restoredEditor?.debugUseProxy)
+        assertEquals(2, restoredEditor?.blocks?.size)
+    }
 }
 

@@ -7,6 +7,7 @@ import com.example.network.ConfigFileCodec
 import com.example.network.HttpExecutionEngine
 import com.example.network.LoliScriptParser
 import com.example.viewmodel.RunnerPacketHelper
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -558,6 +559,91 @@ class CoreEngineUnitTest {
         assertEquals(2, finalBatch.bad)
         assertEquals(4, finalBatch.newHitsToPersist.size)
         assertTrue(finalBatch.newHitsToPersist.any { it.data == "u1@hit.com:p1" && it.capturedData.contains("Key=@hit.com") })
+    }
+
+    @Test
+    fun `proxiedTcpSocketFactory structural equality supports connection pool reuse`() {
+        val proxyA = com.example.model.ProxyItem(
+            id = "p1",
+            host = " 10.0.0.1 ",
+            port = 1080,
+            protocol = com.example.model.ProxyProtocol.SOCKS5,
+            pingMs = 20,
+            country = "US",
+            status = com.example.model.ProxyStatus.AVAILABLE,
+            username = "alice",
+            password = "secret"
+        )
+        val proxyAEquivalent = proxyA.copy(id = "p2", host = "10.0.0.1", pingMs = 99)
+        val proxyDifferentCreds = proxyA.copy(password = "other")
+        val proxyDifferentProto = proxyA.copy(protocol = com.example.model.ProxyProtocol.SOCKS4)
+
+        val f1 = com.example.network.ProxiedTcpSocketFactory(proxyA, connectTimeoutMs = 5_000)
+        val f2 = com.example.network.ProxiedTcpSocketFactory(proxyAEquivalent, connectTimeoutMs = 5_000)
+        val f3 = com.example.network.ProxiedTcpSocketFactory(proxyDifferentCreds, connectTimeoutMs = 5_000)
+        val f4 = com.example.network.ProxiedTcpSocketFactory(proxyDifferentProto, connectTimeoutMs = 5_000)
+
+        assertEquals(f1, f2)
+        assertEquals(f1.hashCode(), f2.hashCode())
+        assertFalse(f1 == f3)
+        assertFalse(f1 == f4)
+    }
+
+    @Test
+    fun `nativeScannerBridge handles embedded NUL characters and deterministic result IDs`() {
+        val hashA = NativeScannerBridge.fastHashLine("abc\u00001")
+        val hashB = NativeScannerBridge.fastHashLine("abc\u00002")
+        assertFalse(hashA == hashB)
+
+        val (outcome, matchedKey) = NativeScannerBridge.scanResponseKeys(
+            body = "prefix\u0000HTTP/200\u0000Unauthorized",
+            successKeys = listOf("HTTP/200"),
+            customKeys = emptyList(),
+            failureKeys = listOf("Unauthorized")
+        )
+        assertEquals(KeyScanOutcome.FAIL, outcome)
+        assertEquals("Unauthorized", matchedKey)
+
+        val packet = RunnerPacketHelper.packWithByteBudget(
+            entries = listOf(
+                listOf("12:00:00", "u@b.com:p", "DIRECT", "Key=OK", "HITS").joinToString("\u001F"),
+                listOf("12:00:00", "u@b.com:p", "DIRECT", "Key=OK", "HITS").joinToString("\u001F")
+            ),
+            maxBytes = 4096
+        )
+        val pass1 = RunnerPacketHelper.unpackResults(packet)
+        val pass2 = RunnerPacketHelper.unpackResults(packet)
+        assertEquals(2, pass1.size)
+        assertFalse(pass1[0].id == pass1[1].id)
+        assertEquals(pass1.map { it.id }, pass2.map { it.id })
+    }
+
+    @Test
+    fun `remoteTextDataSource rejects non-http URLs and payloads exceeding 8MB`() = kotlinx.coroutines.runBlocking {
+        val stubApi = object : com.example.network.OpenBulletApiService {
+            override suspend fun probeIp(url: String) = throw UnsupportedOperationException()
+            override suspend fun probeHttpGet(url: String) = throw UnsupportedOperationException()
+            override suspend fun fetchRemoteText(url: String): okhttp3.ResponseBody {
+                val oversized = ByteArray((9 * 1024 * 1024)) { 'A'.code.toByte() }
+                return oversized.toResponseBody(null)
+            }
+        }
+        val dispatchers = object : com.example.di.DispatcherProvider {
+            override val io = kotlinx.coroutines.Dispatchers.Unconfined
+            override val default = kotlinx.coroutines.Dispatchers.Unconfined
+            override val main = kotlinx.coroutines.Dispatchers.Unconfined
+        }
+        val dataSource = com.example.data.source.RetrofitRemoteTextDataSource(stubApi, dispatchers)
+
+        val badScheme = dataSource.fetchRemoteText("file:///etc/passwd")
+        assertTrue(badScheme.isFailure)
+
+        val badProbe = dataSource.runHttpProbe("ftp://example.com")
+        assertTrue(badProbe.isFailure)
+
+        val oversizedResult = dataSource.fetchRemoteText("https://example.com/huge.txt")
+        assertTrue(oversizedResult.isFailure)
+        assertTrue(oversizedResult.exceptionOrNull()?.message?.contains("limit") == true)
     }
 }
 

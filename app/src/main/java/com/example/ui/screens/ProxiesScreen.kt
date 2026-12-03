@@ -325,7 +325,7 @@ fun ProxiesScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 84.dp)
                         ) {
-                            items(visible, key = { it.id }) { proxy ->
+                            items(visible, key = { it.id }, contentType = { "proxy_row" }) { proxy ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()

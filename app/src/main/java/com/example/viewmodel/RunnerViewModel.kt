@@ -38,8 +38,13 @@ class RunnerViewModel(
         ?.let { name -> runCatching { ResultTab.valueOf(name) }.getOrNull() }
         ?: ResultTab.HITS
 
+    private val initialIsPaused = savedStateHandle.get<Boolean>(KEY_IS_PAUSED) == true
+    private val initialPausedStartLine = savedStateHandle.get<Int>(KEY_PAUSED_START_LINE)
+
     private val _uiState = MutableStateFlow(
         RunnerUiState(
+            startLine = (initialPausedStartLine ?: 1).coerceAtLeast(1),
+            isPaused = initialIsPaused,
             selectedResultTab = initialResultTab,
             nativeEngineBanner = NativeScannerBridge.engineBanner()
         )
@@ -57,7 +62,7 @@ class RunnerViewModel(
     private var soundOnFinish: Boolean = false
 
     private var activeWorkId: String? = null
-    private var pausedWorkId: String? = null
+    private var pausedWorkId: String? = savedStateHandle.get<String>(KEY_PAUSED_WORK_ID)
     private var lastObservedWorkLog: String? = null
     private var lastWorkerPacket: String? = null
     private var lastResultPacket: String? = null
@@ -104,8 +109,12 @@ class RunnerViewModel(
                     }
                     val resolvedList = targetListId?.let { id -> wordlists.firstOrNull { it.id == id } }
 
-                    val maxLine = (resolvedList?.lineCount ?: 1000).coerceAtLeast(1)
-                    val baseStartLine = if (settingsChanged) settings.startLine else current.startLine
+                    val maxLine = resolveMaxLine(resolvedList)
+                    val baseStartLine = when {
+                        current.isPaused -> savedStateHandle.get<Int>(KEY_PAUSED_START_LINE) ?: current.startLine
+                        settingsChanged -> settings.startLine
+                        else -> current.startLine
+                    }
                     val clampedStart = baseStartLine.coerceIn(1, maxLine)
                     val botsCount = (if (settingsChanged) settings.botsCount else current.botsCount).coerceIn(1, 200)
                     val proxyMode = if (settingsChanged) settings.proxyMode else current.proxyMode
@@ -215,9 +224,10 @@ class RunnerViewModel(
                                 emptyList()
                             } else state.workerRows
 
-                            val nextResults = if (work.resultsPacked.isNotEmpty() && work.resultsPacked != lastResultPacket) {
+                            val nextResults = if (work.resultsPacked.isNotEmpty() && (work.resultsPacked != lastResultPacket || state.resultRows.isEmpty())) {
                                 lastResultPacket = work.resultsPacked
-                                (state.resultRows + RunnerPacketHelper.unpackResults(work.resultsPacked)).takeLast(300)
+                                val unpacked = RunnerPacketHelper.unpackResults(work.resultsPacked)
+                                (state.resultRows + unpacked).distinctBy { it.id }.takeLast(300)
                             } else state.resultRows
 
                             val resolvedActiveDoP = if (work.activeDoP > 0) work.activeDoP else state.botsCount
@@ -254,7 +264,7 @@ class RunnerViewModel(
                         if (wasRunning && soundOnFinish) {
                             soundNotifier.playAlertTone(isHit = false)
                         }
-                        pausedWorkId = null
+                        clearSavedPauseState()
                         _uiState.update { state ->
                             val nextLogs = if (wasRunning && !work.logLine.isNullOrBlank() && work.logLine != lastObservedWorkLog) {
                                 lastObservedWorkLog = work.logLine
@@ -314,14 +324,16 @@ class RunnerViewModel(
     }
 
     fun updateStartLineDraft(value: Int) {
-        val maxLine = (_uiState.value.selectedWordlist?.lineCount ?: 100_000).coerceAtLeast(1)
+        val maxLine = resolveMaxLine(_uiState.value.selectedWordlist)
         val clamped = value.coerceIn(1, maxLine)
+        clearSavedPauseState()
         _uiState.update { it.copy(startLine = clamped, isPaused = false) }
     }
 
     fun commitStartLine(value: Int? = null) {
-        val maxLine = (_uiState.value.selectedWordlist?.lineCount ?: 100_000).coerceAtLeast(1)
+        val maxLine = resolveMaxLine(_uiState.value.selectedWordlist)
         val clamped = (value ?: _uiState.value.startLine).coerceIn(1, maxLine)
+        clearSavedPauseState()
         _uiState.update { it.copy(startLine = clamped, isPaused = false) }
         viewModelScope.launch { repository.saveSettings { it.copy(startLine = clamped) } }
     }
@@ -370,6 +382,7 @@ class RunnerViewModel(
 
     fun selectConfig(config: ConfigItem?) {
         savedSelectedConfigId = config?.id
+        clearSavedPauseState()
         _uiState.update { current ->
             val msg = if (config != null) "Loaded config: ${config.name}" else "Cleared selected config"
             current.copy(
@@ -383,6 +396,7 @@ class RunnerViewModel(
 
     fun selectWordlist(wordlist: WordlistItem?) {
         savedSelectedWordlistId = wordlist?.id
+        clearSavedPauseState()
         _uiState.update { current ->
             val total = wordlist?.lineCount ?: 0
             val msg = if (wordlist != null) "Loaded wordlist: ${wordlist.name} ($total lines)" else "Cleared selected wordlist"
@@ -409,6 +423,7 @@ class RunnerViewModel(
 
     fun loadStarterSample() {
         viewModelScope.launch {
+            clearSavedPauseState()
             val (cfg, list) = repository.seedStarterWorkspace()
             savedSelectedConfigId = cfg.id
             savedSelectedWordlistId = list.id
@@ -437,6 +452,7 @@ class RunnerViewModel(
                     progressCurrent = current.progressCurrent,
                     progressTotal = current.progressTotal
                 )
+                savePausedState(workId = pausedWorkId, checkpointLine = nextCheckpoint)
                 _uiState.update {
                     it.copy(
                         isRunning = false,
@@ -455,7 +471,7 @@ class RunnerViewModel(
         if (current.isPaused) {
             val cfg = current.selectedConfig ?: return
             val list = current.selectedWordlist ?: return
-            pausedWorkId = null
+            clearSavedPauseState()
             activeWorkId = null
             lastObservedWorkLog = null
             lastWorkerPacket = null
@@ -486,6 +502,9 @@ class RunnerViewModel(
         val current = _uiState.value
         if (current.isRunning || current.isPaused) {
             pausedWorkId = activeWorkId
+            savedStateHandle[KEY_PAUSED_WORK_ID] = pausedWorkId
+            savedStateHandle[KEY_IS_PAUSED] = false
+            savedStateHandle.remove<Int>(KEY_PAUSED_START_LINE)
             manageRunnerJobUseCase.stopJob()
             _uiState.update {
                 it.copy(
@@ -521,7 +540,7 @@ class RunnerViewModel(
             return
         }
 
-        pausedWorkId = null
+        clearSavedPauseState()
         activeWorkId = null
         lastObservedWorkLog = null
         lastWorkerPacket = null
@@ -591,6 +610,22 @@ class RunnerViewModel(
         return (state.consoleLogs + line).takeLast(120)
     }
 
+    private fun resolveMaxLine(wordlist: WordlistItem?): Int =
+        (wordlist?.lineCount ?: DEFAULT_MAX_START_LINE).coerceAtLeast(1)
+
+    private fun savePausedState(workId: String?, checkpointLine: Int) {
+        savedStateHandle[KEY_IS_PAUSED] = true
+        savedStateHandle[KEY_PAUSED_WORK_ID] = workId
+        savedStateHandle[KEY_PAUSED_START_LINE] = checkpointLine
+    }
+
+    private fun clearSavedPauseState() {
+        pausedWorkId = null
+        savedStateHandle[KEY_IS_PAUSED] = false
+        savedStateHandle.remove<String>(KEY_PAUSED_WORK_ID)
+        savedStateHandle.remove<Int>(KEY_PAUSED_START_LINE)
+    }
+
     private data class Quadruple<A, B, C, D>(
         val first: A,
         val second: B,
@@ -599,6 +634,10 @@ class RunnerViewModel(
     )
 
     companion object {
+        const val DEFAULT_MAX_START_LINE = 100_000
         private const val KEY_SELECTED_RESULT_TAB = "runner_selected_result_tab"
+        private const val KEY_IS_PAUSED = "runner_is_paused"
+        private const val KEY_PAUSED_WORK_ID = "runner_paused_work_id"
+        private const val KEY_PAUSED_START_LINE = "runner_paused_start_line"
     }
 }

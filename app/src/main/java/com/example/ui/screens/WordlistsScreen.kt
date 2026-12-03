@@ -154,7 +154,7 @@ fun WordlistsScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 84.dp)
                         ) {
-                            items(state.wordlists, key = { it.id }) { item ->
+                            items(state.wordlists, key = { it.id }, contentType = { "wordlist_row" }) { item ->
                                 val isSelected = item.id == state.selectedWordlistId
                                 val isExpanded = item.id == expandedPreviewId
                                 Column(

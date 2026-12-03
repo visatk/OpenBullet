@@ -9,6 +9,7 @@ import com.example.domain.usecase.DebugConfigScriptUseCase
 import com.example.domain.usecase.ExportFormatterUseCase
 import com.example.domain.usecase.ImportConfigsUseCase
 import com.example.model.ConfigBlock
+import com.example.model.ConfigEditorState
 import com.example.model.ConfigEditorSubTab
 import com.example.model.ConfigItem
 import com.example.model.ConfigsUiState
@@ -16,6 +17,7 @@ import com.example.model.ProxyItem
 import com.example.model.ProxyStatus
 import com.example.network.ConfigExportFormat
 import com.example.network.ConfigTemplates
+import com.example.network.LoliScriptParser
 import com.example.util.DateTimeFormats
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,7 +42,8 @@ class ConfigsViewModel(
     private val _uiState = MutableStateFlow(
         ConfigsUiState(
             searchQuery = savedStateHandle.get<String>(KEY_SEARCH_QUERY).orEmpty(),
-            categoryFilter = savedStateHandle.get<String>(KEY_CATEGORY_FILTER)
+            categoryFilter = savedStateHandle.get<String>(KEY_CATEGORY_FILTER),
+            editor = restoreEditorFromSavedState()
         )
     )
     val uiState: StateFlow<ConfigsUiState> = _uiState.asStateFlow()
@@ -198,14 +201,18 @@ class ConfigsViewModel(
                 return@launch
             }
             val firstCfg = parsedList.first()
+            val nextEditor = if (openInEditorAfterImport) {
+                ConfigEditorHelper.createInitialState(firstCfg)
+            } else {
+                _uiState.value.editor
+            }
+            if (openInEditorAfterImport) {
+                persistEditorDraft(nextEditor)
+            }
             _uiState.update { current ->
                 current.copy(
                     selectedPreviewId = firstCfg.id,
-                    editor = if (openInEditorAfterImport) {
-                        ConfigEditorHelper.createInitialState(firstCfg)
-                    } else {
-                        current.editor
-                    }
+                    editor = nextEditor
                 )
             }
             _events.tryEmit(UiEvent.ShowSnackbar("Imported ${parsedList.size} config(s) (${firstCfg.name})"))
@@ -268,20 +275,29 @@ class ConfigsViewModel(
     }
 
     // --- Config Editor / Maker ---
-    fun openEditor(existing: ConfigItem? = null) {
-        _uiState.update {
-            it.copy(editor = ConfigEditorHelper.createInitialState(existing))
+    private fun updateEditorState(transform: (ConfigEditorState) -> ConfigEditorState) {
+        _uiState.update { current ->
+            val ed = current.editor ?: return@update current
+            val next = transform(ed)
+            persistEditorDraft(next)
+            current.copy(editor = next)
         }
     }
 
+    fun openEditor(existing: ConfigItem? = null) {
+        val next = ConfigEditorHelper.createInitialState(existing)
+        persistEditorDraft(next)
+        _uiState.update { it.copy(editor = next) }
+    }
+
     fun closeEditor() {
+        persistEditorDraft(null)
         _uiState.update { it.copy(editor = null) }
     }
 
     fun applyPresetToEditor(preset: ConfigTemplates.TemplatePreset) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            current.copy(editor = ConfigEditorHelper.applyPreset(ed, preset).copy(hasUnsavedChanges = true))
+        updateEditorState { ed ->
+            ConfigEditorHelper.applyPreset(ed, preset).copy(hasUnsavedChanges = true)
         }
         _events.tryEmit(UiEvent.ShowSnackbar("Loaded template: ${preset.title}"))
     }
@@ -295,19 +311,16 @@ class ConfigsViewModel(
         version: String? = null,
         description: String? = null
     ) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            current.copy(
-                editor = ed.copy(
-                    name = name ?: ed.name,
-                    author = author ?: ed.author,
-                    category = category ?: ed.category,
-                    wordlistType = wordlistType ?: ed.wordlistType,
-                    needsProxies = needsProxies ?: ed.needsProxies,
-                    version = version ?: ed.version,
-                    description = description ?: ed.description,
-                    hasUnsavedChanges = true
-                )
+        updateEditorState { ed ->
+            ed.copy(
+                name = name ?: ed.name,
+                author = author ?: ed.author,
+                category = category ?: ed.category,
+                wordlistType = wordlistType ?: ed.wordlistType,
+                needsProxies = needsProxies ?: ed.needsProxies,
+                version = version ?: ed.version,
+                description = description ?: ed.description,
+                hasUnsavedChanges = true
             )
         }
     }
@@ -319,80 +332,68 @@ class ConfigsViewModel(
         customUserAgent: String? = null,
         maxProxyUses: Int? = null
     ) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            current.copy(
-                editor = ed.copy(
-                    suggestedBots = (suggestedBots ?: ed.suggestedBots).coerceIn(1, 200),
-                    maxRetries = (maxRetries ?: ed.maxRetries).coerceIn(0, 15),
-                    timeoutSec = (timeoutSec ?: ed.timeoutSec).coerceIn(1, 120),
-                    customUserAgent = customUserAgent ?: ed.customUserAgent,
-                    maxProxyUses = (maxProxyUses ?: ed.maxProxyUses).coerceAtLeast(0),
-                    hasUnsavedChanges = true
-                )
+        updateEditorState { ed ->
+            ed.copy(
+                suggestedBots = (suggestedBots ?: ed.suggestedBots).coerceIn(1, 200),
+                maxRetries = (maxRetries ?: ed.maxRetries).coerceIn(0, 15),
+                timeoutSec = (timeoutSec ?: ed.timeoutSec).coerceIn(1, 120),
+                customUserAgent = customUserAgent ?: ed.customUserAgent,
+                maxProxyUses = (maxProxyUses ?: ed.maxProxyUses).coerceAtLeast(0),
+                hasUnsavedChanges = true
             )
         }
     }
 
     fun selectEditorSubTab(subTab: ConfigEditorSubTab) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            current.copy(editor = ConfigEditorHelper.switchSubTab(ed, subTab))
+        updateEditorState { ed ->
+            ConfigEditorHelper.switchSubTab(ed, subTab)
         }
     }
 
     fun updateEditorRawScript(script: String) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            current.copy(editor = ed.copy(rawScript = script, hasUnsavedChanges = true))
+        updateEditorState { ed ->
+            ed.copy(rawScript = script, hasUnsavedChanges = true)
         }
     }
 
     fun addBlockToEditor(kind: String) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
+        updateEditorState { ed ->
             val newBlock = ConfigEditorHelper.createDefaultBlock(kind)
-            current.copy(editor = ed.copy(blocks = ed.blocks + newBlock, hasUnsavedChanges = true))
+            ed.copy(blocks = ed.blocks + newBlock, hasUnsavedChanges = true)
         }
     }
 
     fun updateBlockInEditor(index: Int, updated: ConfigBlock) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            if (index !in ed.blocks.indices) return@update current
+        updateEditorState { ed ->
+            if (index !in ed.blocks.indices) return@updateEditorState ed
             val nextBlocks = ed.blocks.toMutableList().apply { set(index, updated) }
-            current.copy(editor = ed.copy(blocks = nextBlocks, hasUnsavedChanges = true))
+            ed.copy(blocks = nextBlocks, hasUnsavedChanges = true)
         }
     }
 
     fun moveBlockInEditor(fromIndex: Int, toIndex: Int) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            if (fromIndex !in ed.blocks.indices || toIndex !in ed.blocks.indices) return@update current
+        updateEditorState { ed ->
+            if (fromIndex !in ed.blocks.indices || toIndex !in ed.blocks.indices) return@updateEditorState ed
             val list = ed.blocks.toMutableList()
             val item = list.removeAt(fromIndex)
             list.add(toIndex, item)
-            current.copy(editor = ed.copy(blocks = list, hasUnsavedChanges = true))
+            ed.copy(blocks = list, hasUnsavedChanges = true)
         }
     }
 
     fun deleteBlockFromEditor(index: Int) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            if (index !in ed.blocks.indices) return@update current
+        updateEditorState { ed ->
+            if (index !in ed.blocks.indices) return@updateEditorState ed
             val list = ed.blocks.toMutableList().apply { removeAt(index) }
-            current.copy(editor = ed.copy(blocks = list, hasUnsavedChanges = true))
+            ed.copy(blocks = list, hasUnsavedChanges = true)
         }
     }
 
     fun updateEditorDebugInputs(testData: String? = null, useProxy: Boolean? = null) {
-        _uiState.update { current ->
-            val ed = current.editor ?: return@update current
-            current.copy(
-                editor = ed.copy(
-                    testDataInput = testData ?: ed.testDataInput,
-                    debugUseProxy = useProxy ?: ed.debugUseProxy
-                )
+        updateEditorState { ed ->
+            ed.copy(
+                testDataInput = testData ?: ed.testDataInput,
+                debugUseProxy = useProxy ?: ed.debugUseProxy
             )
         }
     }
@@ -481,6 +482,7 @@ class ConfigsViewModel(
             }
         }
 
+        persistEditorDraft(null)
         _uiState.update { current ->
             current.copy(
                 selectedPreviewId = config.id,
@@ -496,8 +498,90 @@ class ConfigsViewModel(
         return loadInRunner
     }
 
+    private fun persistEditorDraft(editor: ConfigEditorState?) {
+        if (editor == null) {
+            savedStateHandle[KEY_EDITOR_OPEN] = false
+            savedStateHandle.remove<String>(KEY_EDITOR_SCRIPT)
+            return
+        }
+        val syncedScript = ConfigEditorHelper.syncScriptForSave(editor)
+        if (syncedScript.length > MAX_SAVED_DRAFT_SCRIPT_CHARS) return
+        savedStateHandle[KEY_EDITOR_OPEN] = true
+        savedStateHandle[KEY_EDITOR_ID] = editor.configId
+        savedStateHandle[KEY_EDITOR_IS_NEW] = editor.isNew
+        savedStateHandle[KEY_EDITOR_NAME] = editor.name
+        savedStateHandle[KEY_EDITOR_AUTHOR] = editor.author
+        savedStateHandle[KEY_EDITOR_CATEGORY] = editor.category
+        savedStateHandle[KEY_EDITOR_VERSION] = editor.version
+        savedStateHandle[KEY_EDITOR_DESC] = editor.description.take(2000)
+        savedStateHandle[KEY_EDITOR_WORDLIST_TYPE] = editor.wordlistType
+        savedStateHandle[KEY_EDITOR_NEEDS_PROXIES] = editor.needsProxies
+        savedStateHandle[KEY_EDITOR_SUGGESTED_BOTS] = editor.suggestedBots
+        savedStateHandle[KEY_EDITOR_MAX_RETRIES] = editor.maxRetries
+        savedStateHandle[KEY_EDITOR_TIMEOUT_SEC] = editor.timeoutSec
+        savedStateHandle[KEY_EDITOR_CUSTOM_UA] = editor.customUserAgent
+        savedStateHandle[KEY_EDITOR_MAX_PROXY_USES] = editor.maxProxyUses
+        savedStateHandle[KEY_EDITOR_SUB_TAB] = editor.activeSubTab.name
+        savedStateHandle[KEY_EDITOR_SCRIPT] = syncedScript
+        savedStateHandle[KEY_EDITOR_TEST_DATA] = editor.testDataInput
+        savedStateHandle[KEY_EDITOR_DEBUG_PROXY] = editor.debugUseProxy
+        savedStateHandle[KEY_EDITOR_UNSAVED] = editor.hasUnsavedChanges
+    }
+
+    private fun restoreEditorFromSavedState(): ConfigEditorState? {
+        if (savedStateHandle.get<Boolean>(KEY_EDITOR_OPEN) != true) return null
+        val configId = savedStateHandle.get<String>(KEY_EDITOR_ID) ?: return null
+        val rawScript = savedStateHandle.get<String>(KEY_EDITOR_SCRIPT).orEmpty()
+        val subTab = savedStateHandle.get<String>(KEY_EDITOR_SUB_TAB)
+            ?.let { runCatching { ConfigEditorSubTab.valueOf(it) }.getOrNull() }
+            ?: ConfigEditorSubTab.STACKER
+        return ConfigEditorState(
+            configId = configId,
+            isNew = savedStateHandle.get<Boolean>(KEY_EDITOR_IS_NEW) ?: true,
+            name = savedStateHandle.get<String>(KEY_EDITOR_NAME).orEmpty(),
+            author = savedStateHandle.get<String>(KEY_EDITOR_AUTHOR) ?: "LocalUser",
+            category = savedStateHandle.get<String>(KEY_EDITOR_CATEGORY) ?: "Default",
+            version = savedStateHandle.get<String>(KEY_EDITOR_VERSION) ?: "1.0.0",
+            description = savedStateHandle.get<String>(KEY_EDITOR_DESC).orEmpty(),
+            wordlistType = savedStateHandle.get<String>(KEY_EDITOR_WORDLIST_TYPE) ?: "Mail:Pass",
+            needsProxies = savedStateHandle.get<Boolean>(KEY_EDITOR_NEEDS_PROXIES) ?: true,
+            suggestedBots = (savedStateHandle.get<Int>(KEY_EDITOR_SUGGESTED_BOTS) ?: 8).coerceIn(1, 200),
+            maxRetries = (savedStateHandle.get<Int>(KEY_EDITOR_MAX_RETRIES) ?: 3).coerceIn(0, 15),
+            timeoutSec = (savedStateHandle.get<Int>(KEY_EDITOR_TIMEOUT_SEC) ?: 10).coerceIn(1, 120),
+            customUserAgent = savedStateHandle.get<String>(KEY_EDITOR_CUSTOM_UA).orEmpty(),
+            maxProxyUses = (savedStateHandle.get<Int>(KEY_EDITOR_MAX_PROXY_USES) ?: 0).coerceAtLeast(0),
+            activeSubTab = subTab,
+            blocks = LoliScriptParser.parseToBlocks(rawScript),
+            rawScript = rawScript,
+            testDataInput = savedStateHandle.get<String>(KEY_EDITOR_TEST_DATA) ?: "alice@example.com:secret123",
+            debugUseProxy = savedStateHandle.get<Boolean>(KEY_EDITOR_DEBUG_PROXY) ?: false,
+            hasUnsavedChanges = savedStateHandle.get<Boolean>(KEY_EDITOR_UNSAVED) ?: false
+        )
+    }
+
     companion object {
+        private const val MAX_SAVED_DRAFT_SCRIPT_CHARS = 100_000
         private const val KEY_SEARCH_QUERY = "configs_search_query"
         private const val KEY_CATEGORY_FILTER = "configs_category_filter"
+        private const val KEY_EDITOR_OPEN = "configs_editor_open"
+        private const val KEY_EDITOR_ID = "configs_editor_id"
+        private const val KEY_EDITOR_IS_NEW = "configs_editor_is_new"
+        private const val KEY_EDITOR_NAME = "configs_editor_name"
+        private const val KEY_EDITOR_AUTHOR = "configs_editor_author"
+        private const val KEY_EDITOR_CATEGORY = "configs_editor_category"
+        private const val KEY_EDITOR_VERSION = "configs_editor_version"
+        private const val KEY_EDITOR_DESC = "configs_editor_desc"
+        private const val KEY_EDITOR_WORDLIST_TYPE = "configs_editor_wordlist_type"
+        private const val KEY_EDITOR_NEEDS_PROXIES = "configs_editor_needs_proxies"
+        private const val KEY_EDITOR_SUGGESTED_BOTS = "configs_editor_suggested_bots"
+        private const val KEY_EDITOR_MAX_RETRIES = "configs_editor_max_retries"
+        private const val KEY_EDITOR_TIMEOUT_SEC = "configs_editor_timeout_sec"
+        private const val KEY_EDITOR_CUSTOM_UA = "configs_editor_custom_ua"
+        private const val KEY_EDITOR_MAX_PROXY_USES = "configs_editor_max_proxy_uses"
+        private const val KEY_EDITOR_SUB_TAB = "configs_editor_sub_tab"
+        private const val KEY_EDITOR_SCRIPT = "configs_editor_script"
+        private const val KEY_EDITOR_TEST_DATA = "configs_editor_test_data"
+        private const val KEY_EDITOR_DEBUG_PROXY = "configs_editor_debug_proxy"
+        private const val KEY_EDITOR_UNSAVED = "configs_editor_unsaved"
     }
 }

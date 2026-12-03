@@ -18,11 +18,22 @@ class WordlistFileStore(context: Context) {
     fun writeLines(id: String, lines: List<String>) {
         if (!dir.exists()) dir.mkdirs()
         val target = fileFor(id)
-        target.bufferedWriter(Charsets.UTF_8).use { writer ->
-            lines.forEachIndexed { index, line ->
-                if (index > 0) writer.newLine()
-                writer.write(line)
+        val tempFile = File(dir, "${target.name}.tmp")
+        try {
+            tempFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+                lines.forEachIndexed { index, line ->
+                    if (index > 0) writer.newLine()
+                    writer.write(line)
+                }
+                writer.flush()
             }
+            if (!tempFile.renameTo(target)) {
+                tempFile.copyTo(target, overwrite = true)
+                tempFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            throw t
         }
     }
 

@@ -54,16 +54,20 @@ object RunnerPacketHelper {
 
     fun unpackResults(packed: String): List<ResultRow> {
         if (packed.isBlank()) return emptyList()
+        val seenCounts = HashMap<String, Int>()
         return packed.split(RECORD_SEP).mapNotNull { entry ->
             val parts = entry.split(FIELD_SEP)
             if (parts.size < 5) return@mapNotNull null
             val cat = runCatching { ResultTab.valueOf(parts[4]) }.getOrDefault(ResultTab.TO_CHECK)
+            val occurrence = seenCounts.merge(entry, 1, Int::plus) ?: 1
+            val stableId = java.util.UUID.nameUUIDFromBytes("$entry#$occurrence".toByteArray(Charsets.UTF_8)).toString()
             ResultRow(
                 time = parts[0],
                 data = parts[1],
                 proxy = parts[2],
                 capturedData = parts[3],
-                category = cat
+                category = cat,
+                id = stableId
             )
         }
     }

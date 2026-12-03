@@ -27,7 +27,7 @@ object NativeScannerBridge {
         true
     }.getOrDefault(false)
 
-    private external fun nativeClassifyResponse(
+    private external fun nativeClassifyResponsePacked(
         body: String,
         successKeys: Array<String>,
         customKeys: Array<String>,
@@ -53,20 +53,22 @@ object NativeScannerBridge {
         failureKeys: List<String>
     ): Pair<KeyScanOutcome, String?> {
         if (isNativeLoaded) {
-            val code = runCatching {
-                nativeClassifyResponse(
+            val packed = runCatching {
+                nativeClassifyResponsePacked(
                     body = body,
                     successKeys = successKeys.toTypedArray(),
                     customKeys = customKeys.toTypedArray(),
                     failureKeys = failureKeys.toTypedArray()
                 )
             }.getOrNull()
-            if (code != null) {
+            if (packed != null) {
+                val code = (packed ushr 24) and 0xFF
+                val idx = packed and 0x00FFFFFF
                 val outcome = KeyScanOutcome.fromCode(code)
                 val matched = when (outcome) {
-                    KeyScanOutcome.FAIL -> failureKeys.firstOrNull { it.isNotEmpty() && body.contains(it, ignoreCase = true) }
-                    KeyScanOutcome.HIT -> successKeys.firstOrNull { it.isNotEmpty() && body.contains(it, ignoreCase = true) }
-                    KeyScanOutcome.CUSTOM -> customKeys.firstOrNull { it.isNotEmpty() && body.contains(it, ignoreCase = true) }
+                    KeyScanOutcome.FAIL -> failureKeys.getOrNull(idx)
+                    KeyScanOutcome.HIT -> successKeys.getOrNull(idx)
+                    KeyScanOutcome.CUSTOM -> customKeys.getOrNull(idx)
                     KeyScanOutcome.NONE -> null
                 }
                 return outcome to matched

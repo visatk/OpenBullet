@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -177,7 +178,8 @@ class RunnerJobWorker(
                 markRunning: Boolean,
                 fallbackLog: String,
                 forceNotification: Boolean,
-                lastNotifTimeRef: LongArray
+                lastNotifTimeRef: LongArray,
+                lastSessionPersistRef: LongArray
             ) {
                 val batch = orchestrator.drainTelemetry(
                     markRunning = markRunning,
@@ -189,7 +191,14 @@ class RunnerJobWorker(
                 if (batch.proxyUpdatesToPersist.isNotEmpty()) {
                     localDataSource.updateProxyCheckResultsBatch(batch.proxyUpdatesToPersist)
                 }
-                localDataSource.upsertRunnerSession(batch.sessionSnapshot)
+                val nowMs = System.currentTimeMillis()
+                if (!markRunning ||
+                    nowMs - lastSessionPersistRef[0] >= 1000L ||
+                    batch.currentDone >= totalCount
+                ) {
+                    lastSessionPersistRef[0] = nowMs
+                    localDataSource.upsertRunnerSession(batch.sessionSnapshot)
+                }
 
                 if (markRunning) {
                     setProgress(
@@ -238,17 +247,20 @@ class RunnerJobWorker(
             }
 
             val lastNotifRef = longArrayOf(0L)
+            val lastSessionPersistRef = longArrayOf(0L)
 
             try {
                 coroutineScope {
                     val poolCompleted = AtomicInteger(0)
 
                     val settingsWatcherJob = launch {
-                        localDataSource.settingsFlow.collect { latestSettings ->
-                            if (latestSettings == null) return@collect
-                            orchestrator.updateTargetDoP(latestSettings.botsCount)
-                            orchestrator.updateProxyMode(latestSettings.proxyMode)
-                        }
+                        localDataSource.settingsFlow
+                            .distinctUntilChanged()
+                            .collect { latestSettings ->
+                                if (latestSettings == null) return@collect
+                                orchestrator.updateTargetDoP(latestSettings.botsCount)
+                                orchestrator.updateProxyMode(latestSettings.proxyMode)
+                            }
                     }
 
                     val tickerJob = launch {
@@ -258,7 +270,8 @@ class RunnerJobWorker(
                                 markRunning = true,
                                 fallbackLog = startLog,
                                 forceNotification = false,
-                                lastNotifTimeRef = lastNotifRef
+                                lastNotifTimeRef = lastNotifRef,
+                                lastSessionPersistRef = lastSessionPersistRef
                             )
                         }
                     }
