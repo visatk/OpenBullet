@@ -2,31 +2,13 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Native JNI bridge methods & class signatures
--keepclasseswithmembernames class * {
+# Native JNI bridge methods (Retrofit 2.12, Room 2.7, Moshi 1.15, Coroutines, and WorkManager
+# ship their own embedded consumer R8 rules and do not need manual keeps here)
+-keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
--keep class com.example.nativeengine.NativeScannerBridge { *; }
 
-# Moshi codegen & network response models
--keep @com.squareup.moshi.JsonClass class * { *; }
--keepclassmembers class * {
-    @com.squareup.moshi.Json <fields>;
+# Fallback reflection constructor for CoroutineWorkers if instantiated without custom WorkerFactory
+-keepclassmembers class * extends androidx.work.CoroutineWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.example.network.*Response { *; }
--keep class com.example.network.*ResponseJsonAdapter { *; }
-
-# Retrofit interfaces
--keep,allowobfuscation,allowshrinking interface retrofit2.Call
--keep,allowobfuscation,allowshrinking class retrofit2.Response
--keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
--keepclassmembers,allowshrinking,allowobfuscation interface com.example.network.OpenBulletApiService {
-    <methods>;
-}
-
-# WorkManager CoroutineWorkers & custom WorkerFactory
--keep class com.example.worker.** { *; }
-
-# Room database entities
--keep class com.example.data.local.*Entity { *; }
-
