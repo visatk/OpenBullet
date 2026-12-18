@@ -362,7 +362,10 @@ jobs:
             echo "Verifying APK signature using $APKSIGNER..."
             SIGNER_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_OUT")
             echo "$SIGNER_OUTPUT"
-            CERT_SHA256=$(echo "$SIGNER_OUTPUT" | grep -m1 "Signer #1 certificate SHA-256 digest:" | awk -F': ' '{print $2}' | xargs || echo "Verified")
+            CERT_SHA256=$(printf '%s\n' "$SIGNER_OUTPUT" | grep -m1 -E "(Signer #[0-9]+|V[0-9.]+ Signer:) certificate SHA-256 digest:" | awk -F': ' '{print $NF}')
+            if [ -z "$CERT_SHA256" ]; then
+              CERT_SHA256="Unavailable"
+            fi
           else
             echo "::warning::apksigner binary not found under ANDROID_HOME/build-tools; falling back to jarsigner verification."
             jarsigner -verify "$APK_OUT"
