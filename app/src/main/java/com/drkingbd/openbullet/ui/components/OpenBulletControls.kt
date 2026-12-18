@@ -37,8 +37,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -147,9 +149,16 @@ fun MainTab.icon(selected: Boolean): ImageVector = when (this) {
 fun OpenBulletLogo(
     modifier: Modifier = Modifier,
     bulletColor: Color = MaterialTheme.colorScheme.onSurface,
-    centerBulletColor: Color = MaterialTheme.colorScheme.primary
+    centerBulletColor: Color = MaterialTheme.colorScheme.primary,
+    contentDescription: String? = null
 ) {
-    Canvas(modifier = modifier.size(24.dp)) {
+    val description = contentDescription
+    val logoModifier = if (description != null) {
+        modifier.size(24.dp).semantics { this.contentDescription = description }
+    } else {
+        modifier.size(24.dp)
+    }
+    Canvas(modifier = logoModifier) {
         val w = size.width
         val h = size.height
         val positions = listOf(0.20f, 0.50f, 0.80f)
@@ -212,16 +221,20 @@ fun ObWindowHeader(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (!isCompact) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                     if (isRunning) {
                         RunningPulseBadge()
                     }
@@ -254,7 +267,7 @@ fun ObWindowHeader(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "Runner utility actions",
+                                contentDescription = "More actions",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -674,12 +687,12 @@ fun ObBorderedButton(
         shape = RoundedCornerShape(8.dp),
         color = animatedBg,
         border = BorderStroke(1.dp, animatedBorder),
-        modifier = modifier.defaultMinSize(minHeight = 48.dp)
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .alpha(if (enabled) 1f else 0.5f)
     ) {
         Row(
-            modifier = Modifier
-                .padding(contentPadding)
-                .alpha(if (enabled) 1f else 0.5f),
+            modifier = Modifier.padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
             content = content
@@ -783,7 +796,8 @@ fun ObStatusPill(
                     fontFeatureSettings = "tnum"
                 ),
                 color = tintColor,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -826,13 +840,15 @@ fun ObEmptyStateCard(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 360.dp)
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 360.dp)
             )
             if (actionLabel != null && onActionClick != null) {
                 Button(
@@ -840,7 +856,8 @@ fun ObEmptyStateCard(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Text(actionLabel, style = MaterialTheme.typography.labelLarge)
                 }
@@ -922,10 +939,14 @@ fun ObRadioOption(
             .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-            .clickable(role = Role.RadioButton) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -958,7 +979,8 @@ fun ObRadioOption(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -986,7 +1008,9 @@ fun ObTrackSlider(
     val thumbColor = MaterialTheme.colorScheme.surface
 
     Box(
-        modifier = modifier.height(40.dp),
+        modifier = modifier
+            .height(40.dp)
+            .alpha(if (enabled) 1f else 0.5f),
         contentAlignment = Alignment.Center
     ) {
         if (showTicks) {

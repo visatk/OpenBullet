@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,8 +21,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.drkingbd.openbullet.BuildConfig
+import com.drkingbd.openbullet.R
 import com.drkingbd.openbullet.model.AppShellUiState
 import com.drkingbd.openbullet.ui.components.ObPanel
 import com.drkingbd.openbullet.ui.components.ObStatusPill
@@ -55,7 +60,8 @@ fun AboutScreen(
             ) {
                 OpenBulletLogo(
                     modifier = Modifier.size(56.dp),
-                    centerBulletColor = MaterialTheme.colorScheme.primary
+                    centerBulletColor = MaterialTheme.colorScheme.primary,
+                    contentDescription = stringResource(R.string.cd_app_logo)
                 )
                 Text(
                     text = "OpenBullet ${BuildConfig.VERSION_NAME}",
@@ -97,10 +103,13 @@ private fun ArchitectureRow(layer: String, tech: String) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(layer, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(12.dp))
         Text(
             tech,
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
         )
     }
 }

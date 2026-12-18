@@ -2,7 +2,6 @@ package com.drkingbd.openbullet.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,12 +9,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -46,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drkingbd.openbullet.model.ConfigBlock
 import com.drkingbd.openbullet.model.ParseMode
@@ -86,22 +86,30 @@ fun ConfigBlockCard(
                     .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = accentColor.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "#${index + 1} $badgeText",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = accentColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = "#${index + 1} $badgeText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 if (index > 0) {
                     IconButton(onClick = onMoveUp, modifier = Modifier.minimumInteractiveComponentSize()) {
                         Icon(
@@ -246,7 +254,11 @@ private fun RequestBlockFields(
             modifier = Modifier
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Checkbox) { onUpdate(block.copy(followRedirects = !block.followRedirects)) }
+                .toggleable(
+                    value = block.followRedirects,
+                    role = Role.Checkbox,
+                    onValueChange = { onUpdate(block.copy(followRedirects = it)) }
+                )
                 .padding(horizontal = 4.dp)
         ) {
             Checkbox(
@@ -269,7 +281,13 @@ private fun ParseBlockFields(
     block: ConfigBlock.ParseBlock,
     onUpdate: (ConfigBlock) -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         ParseMode.entries.forEach { mode ->
             ObBorderedButton(
                 onClick = { onUpdate(block.copy(mode = mode)) },
@@ -279,7 +297,6 @@ private fun ParseBlockFields(
                 Text(mode.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
             }
         }
-        Spacer(Modifier.weight(1f))
         ObBorderedButton(
             onClick = { onUpdate(block.copy(isCapture = !block.isCapture)) },
             isActive = block.isCapture,

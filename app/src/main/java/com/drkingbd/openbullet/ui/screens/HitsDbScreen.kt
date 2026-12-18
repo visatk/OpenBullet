@@ -175,25 +175,25 @@ fun HitsDbScreen(
                         "Data",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(0.32f)
+                        modifier = Modifier.weight(0.28f)
                     )
                     Text(
                         "Config",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(0.22f)
+                        modifier = Modifier.weight(0.18f)
                     )
                     Text(
                         "Captured",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(0.26f)
+                        modifier = Modifier.weight(0.22f)
                     )
                     Text(
                         "Actions",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(0.20f)
+                        modifier = Modifier.weight(0.32f)
                     )
                 }
                 HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -226,7 +226,7 @@ fun HitsDbScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(0.32f)
+                                    modifier = Modifier.weight(0.28f)
                                 )
                                 Text(
                                     hit.configName,
@@ -234,7 +234,7 @@ fun HitsDbScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(0.22f)
+                                    modifier = Modifier.weight(0.18f)
                                 )
                                 Text(
                                     hit.capturedData,
@@ -242,10 +242,10 @@ fun HitsDbScreen(
                                     color = hit.type.tintColor(),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(0.26f)
+                                    modifier = Modifier.weight(0.22f)
                                 )
                                 Row(
-                                    modifier = Modifier.weight(0.20f),
+                                    modifier = Modifier.weight(0.32f),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.End
                                 ) {

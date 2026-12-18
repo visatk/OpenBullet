@@ -349,7 +349,7 @@ private fun ConfigTablePanel(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(0.22f)
                 )
-                Spacer(Modifier.width(80.dp))
+                Spacer(Modifier.width(96.dp))
             }
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -399,6 +399,7 @@ private fun ConfigTablePanel(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(0.22f)
                             )
                             Text(
@@ -406,6 +407,7 @@ private fun ConfigTablePanel(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(0.22f)
                             )
                             IconButton(
@@ -515,7 +517,7 @@ private fun ConfigScriptPreviewPanel(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scroll)
-                    .padding(12.dp)
+                    .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 76.dp)
             ) {
                 Text(
                     text = config?.scriptPreview ?: "# Select or create a multi-part config in Config Maker.",

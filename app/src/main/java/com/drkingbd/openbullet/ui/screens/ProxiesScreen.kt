@@ -282,13 +282,13 @@ fun ProxiesScreen(
                             "Host",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.36f)
+                            modifier = Modifier.weight(0.32f)
                         )
                         Text(
                             "Port",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.16f)
+                            modifier = Modifier.weight(0.14f)
                         )
                         Text(
                             "Type",
@@ -300,9 +300,9 @@ fun ProxiesScreen(
                             "Status",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.24f)
+                            modifier = Modifier.weight(0.30f)
                         )
-                        Spacer(Modifier.width(40.dp))
+                        Spacer(Modifier.width(48.dp))
                     }
                     HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -338,21 +338,26 @@ fun ProxiesScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(0.36f)
+                                        modifier = Modifier.weight(0.32f)
                                     )
                                     Text(
                                         text = proxy.port.toString(),
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(0.16f)
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(0.14f)
                                     )
                                     Text(
                                         text = proxy.protocol.label,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
                                         modifier = Modifier.weight(0.16f)
                                     )
-                                    Box(modifier = Modifier.weight(0.24f)) {
+                                    Box(
+                                        modifier = Modifier.weight(0.30f),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
                                         ObStatusPill(
                                             text = if (proxy.pingMs != null) {
                                                 "${proxy.status.label} ${proxy.pingMs}ms"
@@ -409,30 +414,6 @@ fun ProxiesScreen(
                 onClearAll()
             },
             onDismiss = { confirmClear = false }
-        )
-    }
-}
-
-@Composable
-private fun ProxyTelemetryMetric(
-    label: String,
-    value: String,
-    valueColor: androidx.compose.ui.graphics.Color
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontFeatureSettings = "tnum"
-            ),
-            color = valueColor
         )
     }
 }

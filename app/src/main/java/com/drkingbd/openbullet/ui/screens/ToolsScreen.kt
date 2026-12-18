@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +79,10 @@ fun ToolsScreen(
 ) {
     val scroll = rememberScrollState()
     val subTabScroll = rememberScrollState()
+
+    LaunchedEffect(tools.activeSection) {
+        scroll.scrollTo(0)
+    }
 
     Column(
         modifier = modifier
@@ -469,7 +475,7 @@ private fun ToolCheckRow(label: String, checked: Boolean, onChange: (Boolean) ->
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(6.dp))
-            .clickable(role = Role.Checkbox) { onChange(!checked) }
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
             .padding(horizontal = 8.dp)
     ) {
         Checkbox(

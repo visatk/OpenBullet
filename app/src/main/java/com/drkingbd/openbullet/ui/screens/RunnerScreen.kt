@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -281,6 +282,7 @@ private fun WideRunnerLayout(
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.width(176.dp)
                         )
                         ObProgressBar(
@@ -1063,12 +1065,13 @@ private fun ResultFilterAndTimerRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ResultFilterTabsOnly(
             resultCounts = resultCounts,
             selectedTab = selectedTab,
-            onSelectTab = onSelectTab
+            onSelectTab = onSelectTab,
+            modifier = Modifier.weight(1f)
         )
         Text(
             text = buildString {
@@ -1096,7 +1099,7 @@ private fun ResultFilterTabsOnly(
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ResultTab.entries.forEach { tab ->
@@ -1308,36 +1311,52 @@ private fun ConsoleLogBox(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                itemsIndexed(
-                    items = logs,
-                    key = { idx, line -> "${idx}_${line.hashCode()}" },
-                    contentType = { _, _ -> "console_log" }
-                ) { _, line ->
-                    val lineColor = when {
-                        line.contains("error", ignoreCase = true) ||
-                            line.contains("failed", ignoreCase = true) ||
-                            line.contains("cannot start", ignoreCase = true) -> ObTheme.colors.bad
-                        line.contains("finished", ignoreCase = true) ||
-                            line.contains("loaded", ignoreCase = true) -> ObTheme.colors.hit
-                        line.contains("paused", ignoreCase = true) -> ObTheme.colors.custom
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
+            if (logs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
                     Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 12.sp
-                        ),
-                        color = lineColor
+                        text = "Console output will appear here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    itemsIndexed(
+                        items = logs,
+                        key = { idx, line -> "${idx}_${line.hashCode()}" },
+                        contentType = { _, _ -> "console_log" }
+                    ) { _, line ->
+                        val lineColor = when {
+                            line.contains("error", ignoreCase = true) ||
+                                line.contains("failed", ignoreCase = true) ||
+                                line.contains("cannot start", ignoreCase = true) -> ObTheme.colors.bad
+                            line.contains("finished", ignoreCase = true) ||
+                                line.contains("loaded", ignoreCase = true) -> ObTheme.colors.hit
+                            line.contains("paused", ignoreCase = true) -> ObTheme.colors.custom
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 12.sp
+                            ),
+                            color = lineColor
+                        )
+                    }
                 }
             }
         }
@@ -1455,7 +1474,7 @@ private fun StatLine(
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium
                 ),
-                color = color
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Text(

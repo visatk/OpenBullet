@@ -1,11 +1,12 @@
 package com.drkingbd.openbullet.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -118,6 +120,10 @@ fun ConfigEditorScreen(
         }
     }
 
+    BackHandler {
+        handleBack()
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -154,7 +160,9 @@ fun ConfigEditorScreen(
                         if (editorState.hasUnsavedChanges) append(" • Unsaved")
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (editorState.hasUnsavedChanges) ObTheme.colors.custom else MaterialTheme.colorScheme.primary
+                    color = if (editorState.hasUnsavedChanges) ObTheme.colors.custom else MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = editorState.name.ifBlank { "Untitled Config" },
@@ -263,7 +271,7 @@ fun ConfigEditorScreen(
                             singleLine = true,
                             colors = editorFieldColors(),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1.3f)
+                            modifier = Modifier.weight(1.25f)
                         )
                         OutlinedTextField(
                             value = editorState.category,
@@ -281,7 +289,7 @@ fun ConfigEditorScreen(
                             singleLine = true,
                             colors = editorFieldColors(),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(0.55f)
+                            modifier = Modifier.weight(0.65f)
                         )
                     }
                     Row(
@@ -323,56 +331,16 @@ fun ConfigEditorScreen(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.secondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = editorState.suggestedBots.toString(),
-                            onValueChange = { raw ->
-                                val parsed = raw.filter { it.isDigit() }.toIntOrNull()
-                                if (parsed != null) onExecutionSettingsChange(parsed, null, null, null, null)
-                            },
-                            label = { Text("Suggested DoP") },
-                            singleLine = true,
-                            colors = editorFieldColors(),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = editorState.timeoutSec.toString(),
-                            onValueChange = { raw ->
-                                val parsed = raw.filter { it.isDigit() }.toIntOrNull()
-                                if (parsed != null) onExecutionSettingsChange(null, null, parsed, null, null)
-                            },
-                            label = { Text("Timeout (s)") },
-                            singleLine = true,
-                            colors = editorFieldColors(),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = editorState.maxRetries.toString(),
-                            onValueChange = { raw ->
-                                val parsed = raw.filter { it.isDigit() }.toIntOrNull()
-                                if (parsed != null) onExecutionSettingsChange(null, parsed, null, null, null)
-                            },
-                            label = { Text("Max Retries") },
-                            singleLine = true,
-                            colors = editorFieldColors(),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = editorState.maxProxyUses.toString(),
-                            onValueChange = { raw ->
-                                val parsed = raw.filter { it.isDigit() }.toIntOrNull()
-                                if (parsed != null) onExecutionSettingsChange(null, null, null, null, parsed)
-                            },
-                            label = { Text("Max Proxy Uses") },
-                            singleLine = true,
-                            colors = editorFieldColors(),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    ExecutionSettingsFields(
+                        suggestedBots = editorState.suggestedBots,
+                        timeoutSec = editorState.timeoutSec,
+                        maxRetries = editorState.maxRetries,
+                        maxProxyUses = editorState.maxProxyUses,
+                        onSuggestedChange = { onExecutionSettingsChange(it, null, null, null, null) },
+                        onTimeoutChange = { onExecutionSettingsChange(null, null, it, null, null) },
+                        onMaxRetriesChange = { onExecutionSettingsChange(null, it, null, null, null) },
+                        onMaxProxyUsesChange = { onExecutionSettingsChange(null, null, null, null, it) }
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -392,9 +360,11 @@ fun ConfigEditorScreen(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Checkbox) {
-                                    onMetadataChange(null, null, null, null, !editorState.needsProxies, null, null)
-                                }
+                                .toggleable(
+                                    value = editorState.needsProxies,
+                                    role = Role.Checkbox,
+                                    onValueChange = { onMetadataChange(null, null, null, null, it, null, null) }
+                                )
                                 .padding(horizontal = 4.dp)
                         ) {
                             Checkbox(
@@ -567,9 +537,11 @@ fun ConfigEditorScreen(
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(role = Role.Checkbox) {
-                                            onDebugInputChange(null, !editorState.debugUseProxy)
-                                        }
+                                        .toggleable(
+                                            value = editorState.debugUseProxy,
+                                            role = Role.Checkbox,
+                                            onValueChange = { onDebugInputChange(null, it) }
+                                        )
                                         .padding(horizontal = 4.dp)
                                 ) {
                                     Checkbox(
@@ -637,6 +609,102 @@ fun ConfigEditorScreen(
             onDismiss = { confirmDiscard = false }
         )
     }
+}
+
+@Composable
+private fun ExecutionSettingsFields(
+    suggestedBots: Int,
+    timeoutSec: Int,
+    maxRetries: Int,
+    maxProxyUses: Int,
+    onSuggestedChange: (Int) -> Unit,
+    onTimeoutChange: (Int) -> Unit,
+    onMaxRetriesChange: (Int) -> Unit,
+    onMaxProxyUsesChange: (Int) -> Unit
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val useTwoColumns = maxWidth < 460.dp
+        if (useTwoColumns) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExecutionNumberField(
+                        label = "Suggested DoP",
+                        value = suggestedBots,
+                        onParsed = onSuggestedChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ExecutionNumberField(
+                        label = "Timeout (s)",
+                        value = timeoutSec,
+                        onParsed = onTimeoutChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExecutionNumberField(
+                        label = "Max Retries",
+                        value = maxRetries,
+                        onParsed = onMaxRetriesChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ExecutionNumberField(
+                        label = "Max Proxy Uses",
+                        value = maxProxyUses,
+                        onParsed = onMaxProxyUsesChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExecutionNumberField(
+                    label = "Suggested DoP",
+                    value = suggestedBots,
+                    onParsed = onSuggestedChange,
+                    modifier = Modifier.weight(1f)
+                )
+                ExecutionNumberField(
+                    label = "Timeout (s)",
+                    value = timeoutSec,
+                    onParsed = onTimeoutChange,
+                    modifier = Modifier.weight(1f)
+                )
+                ExecutionNumberField(
+                    label = "Max Retries",
+                    value = maxRetries,
+                    onParsed = onMaxRetriesChange,
+                    modifier = Modifier.weight(1f)
+                )
+                ExecutionNumberField(
+                    label = "Max Proxy Uses",
+                    value = maxProxyUses,
+                    onParsed = onMaxProxyUsesChange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExecutionNumberField(
+    label: String,
+    value: Int,
+    onParsed: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = value.toString(),
+        onValueChange = { raw ->
+            val parsed = raw.filter { it.isDigit() }.toIntOrNull()
+            if (parsed != null) onParsed(parsed)
+        },
+        label = { Text(label) },
+        singleLine = true,
+        colors = editorFieldColors(),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+    )
 }
 
 @Composable

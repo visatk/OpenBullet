@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,25 +117,25 @@ fun WordlistsScreen(
                             "Name",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.38f)
+                            modifier = Modifier.weight(0.34f)
                         )
                         Text(
                             "Type",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.20f)
+                            modifier = Modifier.weight(0.18f)
                         )
                         Text(
                             "Lines",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.18f)
+                            modifier = Modifier.weight(0.16f)
                         )
                         Text(
                             "Actions",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(0.24f)
+                            modifier = Modifier.weight(0.32f)
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -167,7 +168,7 @@ fun WordlistsScreen(
                                                 MaterialTheme.colorScheme.surfaceContainerLow
                                             }
                                         )
-                                        .clickable {
+                                        .clickable(role = Role.Button) {
                                             expandedPreviewId = if (isExpanded) null else item.id
                                         }
                                 ) {
@@ -177,7 +178,7 @@ fun WordlistsScreen(
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(0.38f)) {
+                                        Column(modifier = Modifier.weight(0.34f)) {
                                             Text(
                                                 text = item.name,
                                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -201,16 +202,18 @@ fun WordlistsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
-                                            modifier = Modifier.weight(0.20f)
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(0.18f)
                                         )
                                         Text(
                                             text = item.lineCount.toString(),
                                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                             color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.weight(0.18f)
+                                            maxLines = 1,
+                                            modifier = Modifier.weight(0.16f)
                                         )
                                         Row(
-                                            modifier = Modifier.weight(0.24f),
+                                            modifier = Modifier.weight(0.32f),
                                             horizontalArrangement = Arrangement.End
                                         ) {
                                             IconButton(
@@ -239,18 +242,26 @@ fun WordlistsScreen(
                                     }
 
                                     if (isExpanded && item.lines.isNotEmpty()) {
-                                        Box(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                                                 .background(ObTheme.colors.codeBackground, RoundedCornerShape(6.dp))
-                                                .padding(8.dp)
+                                                .padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Text(
                                                 text = item.lines.take(5).joinToString("\n"),
                                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            if (item.lines.size > 5) {
+                                                Text(
+                                                    text = "+${item.lines.size - 5} more lines",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
