@@ -21,12 +21,12 @@ object RunnerPacketHelper {
         separator: String = RECORD_SEP
     ): String {
         if (maxBytes <= 0) return ""
-        val sepBytes = separator.toByteArray(Charsets.UTF_8).size
+        val sepBytes = utf8ByteLength(separator)
         val out = StringBuilder()
         var currentBytes = 0
         for (entry in entries) {
             if (entry.isEmpty()) continue
-            val entryBytes = entry.toByteArray(Charsets.UTF_8).size
+            val entryBytes = utf8ByteLength(entry)
             val needed = if (out.isEmpty()) entryBytes else sepBytes + entryBytes
             if (currentBytes + needed > maxBytes) break
             if (out.isNotEmpty()) out.append(separator)
@@ -34,6 +34,31 @@ object RunnerPacketHelper {
             currentBytes += needed
         }
         return out.toString()
+    }
+
+    /**
+     * Counts UTF-8 bytes without allocating a temporary byte array for every telemetry entry.
+     */
+    internal fun utf8ByteLength(value: CharSequence): Int {
+        var bytes = 0
+        var i = 0
+        val len = value.length
+        while (i < len) {
+            val c = value[i]
+            val code = c.code
+            when {
+                code < 0x80 -> bytes += 1
+                code < 0x800 -> bytes += 2
+                Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(value[i + 1]) -> {
+                    bytes += 4
+                    i++
+                }
+                Character.isSurrogate(c) -> bytes += 1 // Encoder replaces lone surrogates with '?'
+                else -> bytes += 3
+            }
+            i++
+        }
+        return bytes
     }
 
     fun unpackWorkers(packed: String): List<WorkerRow> {

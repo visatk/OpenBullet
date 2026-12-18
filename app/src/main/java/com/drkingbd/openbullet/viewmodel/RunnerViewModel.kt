@@ -9,6 +9,7 @@ import com.drkingbd.openbullet.model.ConfigItem
 import com.drkingbd.openbullet.model.PersistedSettingsSnapshot
 import com.drkingbd.openbullet.model.ProxyMode
 import com.drkingbd.openbullet.model.ProxyStatus
+import com.drkingbd.openbullet.model.ResultRow
 import com.drkingbd.openbullet.model.ResultTab
 import com.drkingbd.openbullet.model.RunnerStats
 import com.drkingbd.openbullet.model.RunnerUiState
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -94,6 +97,18 @@ class RunnerViewModel(
                     soundOnFinish = settings.soundOnFinish
                 }
 
+                var aliveProxies = 0
+                var bannedProxies = 0
+                var badProxies = 0
+                for (proxy in proxies) {
+                    when (proxy.status) {
+                        ProxyStatus.AVAILABLE -> aliveProxies++
+                        ProxyStatus.BANNED -> bannedProxies++
+                        ProxyStatus.BAD -> badProxies++
+                        ProxyStatus.UNTESTED -> Unit
+                    }
+                }
+
                 _uiState.update { current ->
                     val targetCfgId = if (settingsChanged) {
                         savedSelectedConfigId
@@ -143,9 +158,9 @@ class RunnerViewModel(
                         stats = current.stats.copy(
                             dataTotal = nextDataTotal,
                             proxiesTotal = proxies.size,
-                            proxiesAlive = proxies.count { it.status == ProxyStatus.AVAILABLE },
-                            proxiesBanned = proxies.count { it.status == ProxyStatus.BANNED },
-                            proxiesBad = proxies.count { it.status == ProxyStatus.BAD }
+                            proxiesAlive = aliveProxies,
+                            proxiesBanned = bannedProxies,
+                            proxiesBad = badProxies
                         )
                     )
                 }
@@ -153,35 +168,36 @@ class RunnerViewModel(
         }
 
         viewModelScope.launch {
-            repository.runnerSessionFlow.collect { session ->
-                if (session == null || hasRestoredSession) return@collect
-                hasRestoredSession = true
-                _uiState.update { current ->
-                    val matchesSelection = current.selectedWordlist == null ||
-                        current.selectedWordlist.id == session.wordlistId
-                    if (!current.isRunning && current.progressCurrent == 0 && session.progressTotal > 0 && matchesSelection) {
-                        val restoredWorkers = RunnerPacketHelper.unpackWorkers(session.workersPacked)
-                        val restoredResults = RunnerPacketHelper.unpackResults(session.resultsPacked)
-                        val nextResults = if (current.resultRows.isEmpty()) restoredResults else current.resultRows
-                        current.copy(
-                            progressCurrent = session.progressCurrent,
-                            progressTotal = session.progressTotal,
-                            elapsedSeconds = session.elapsedSeconds,
-                            workerRows = if (current.workerRows.isEmpty()) restoredWorkers else current.workerRows,
-                            resultRows = nextResults,
-                            stats = current.stats.copy(
-                                dataTotal = session.progressTotal,
-                                dataHits = session.hits,
-                                dataCustom = session.custom,
-                                dataBad = session.bad,
-                                dataRetries = session.retries,
-                                dataToCheck = session.toCheck,
-                                cpm = session.cpm
-                            )
-                        ).withDerivedResults()
-                    } else {
-                        current
-                    }
+            // The saved session is only needed for initial restoration. Stop collecting after the
+            // first snapshot so periodic worker session writes do not re-query and re-dispatch.
+            val session = repository.runnerSessionFlow.filterNotNull().first()
+            if (hasRestoredSession) return@launch
+            hasRestoredSession = true
+            _uiState.update { current ->
+                val matchesSelection = current.selectedWordlist == null ||
+                    current.selectedWordlist.id == session.wordlistId
+                if (!current.isRunning && current.progressCurrent == 0 && session.progressTotal > 0 && matchesSelection) {
+                    val restoredWorkers = RunnerPacketHelper.unpackWorkers(session.workersPacked)
+                    val restoredResults = RunnerPacketHelper.unpackResults(session.resultsPacked)
+                    val nextResults = if (current.resultRows.isEmpty()) restoredResults else current.resultRows
+                    current.copy(
+                        progressCurrent = session.progressCurrent,
+                        progressTotal = session.progressTotal,
+                        elapsedSeconds = session.elapsedSeconds,
+                        workerRows = if (current.workerRows.isEmpty()) restoredWorkers else current.workerRows,
+                        resultRows = nextResults,
+                        stats = current.stats.copy(
+                            dataTotal = session.progressTotal,
+                            dataHits = session.hits,
+                            dataCustom = session.custom,
+                            dataBad = session.bad,
+                            dataRetries = session.retries,
+                            dataToCheck = session.toCheck,
+                            cpm = session.cpm
+                        )
+                    ).withDerivedResults()
+                } else {
+                    current
                 }
             }
         }
@@ -233,7 +249,7 @@ class RunnerViewModel(
                             val resolvedActiveDoP = if (work.activeDoP > 0) work.activeDoP else state.botsCount
                             val resolvedTargetDoP = if (work.targetDoP > 0) work.targetDoP else state.botsCount
 
-                            state.copy(
+                            val updated = state.copy(
                                 isRunning = true,
                                 isPaused = false,
                                 activeDoP = resolvedActiveDoP,
@@ -255,7 +271,9 @@ class RunnerViewModel(
                                     activeDoP = resolvedActiveDoP,
                                     targetDoP = resolvedTargetDoP
                                 )
-                            ).withDerivedResults()
+                            )
+                            // Progress-only ticks leave result rows untouched; avoid rescanning them.
+                            if (nextResults !== state.resultRows) updated.withDerivedResults() else updated
                         }
                     }
 
@@ -271,12 +289,19 @@ class RunnerViewModel(
                                 appendLog(state, work.logLine)
                             } else state.consoleLogs
 
-                            state.copy(
+                            val nextResults = if (work.resultsPacked.isNotEmpty() && work.resultsPacked != lastResultPacket) {
+                                lastResultPacket = work.resultsPacked
+                                val unpacked = RunnerPacketHelper.unpackResults(work.resultsPacked)
+                                (state.resultRows + unpacked).distinctBy { it.id }.takeLast(300)
+                            } else state.resultRows
+
+                            val updated = state.copy(
                                 isRunning = false,
                                 isPaused = false,
                                 activeDoP = 0,
                                 etaSeconds = 0L,
                                 workerRows = emptyList(),
+                                resultRows = nextResults,
                                 progressCurrent = if (wasRunning) work.progressCurrent else state.progressCurrent,
                                 progressTotal = if (wasRunning) work.progressTotal else state.progressTotal,
                                 elapsedSeconds = if (wasRunning) work.elapsedSeconds else state.elapsedSeconds,
@@ -295,6 +320,7 @@ class RunnerViewModel(
                                     )
                                 } else state.stats
                             )
+                            if (nextResults !== state.resultRows) updated.withDerivedResults() else updated
                         }
                     }
 
@@ -596,11 +622,15 @@ class RunnerViewModel(
     }
 
     private fun RunnerUiState.withDerivedResults(): RunnerUiState {
-        val counts = ResultTab.entries.associateWith { tab ->
-            resultRows.count { it.category == tab }
+        val counts = LinkedHashMap<ResultTab, Int>(ResultTab.entries.size)
+        for (tab in ResultTab.entries) counts[tab] = 0
+        val filtered = ArrayList<ResultRow>()
+        for (row in resultRows) {
+            counts[row.category] = (counts[row.category] ?: 0) + 1
+            if (row.category == selectedResultTab) filtered.add(row)
         }
         return copy(
-            filteredResultRows = resultRows.filter { it.category == selectedResultTab },
+            filteredResultRows = filtered,
             resultCounts = counts
         )
     }

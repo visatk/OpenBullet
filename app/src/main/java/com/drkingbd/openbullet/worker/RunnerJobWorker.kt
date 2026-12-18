@@ -75,6 +75,26 @@ class RunnerJobWorker(
         val wordlist = localDataSource.getWordlistById(wordlistId)
             ?: return@withContext Result.failure(workDataOf(KEY_LOG_LINE to "Selected wordlist no longer exists."))
 
+        // Promote early (before loading/parsing a potentially large wordlist) so background
+        // execution is protected by a foreground notification as soon as the job starts.
+        try {
+            setForeground(
+                BackgroundKeepAliveHelper.buildForegroundInfo(
+                    context = applicationContext,
+                    workId = id,
+                    notificationId = BackgroundKeepAliveHelper.RUNNER_NOTIFICATION_ID,
+                    title = "OpenBullet • ${config.name}",
+                    contentText = "Loading ${wordlist.name}...",
+                    progressCurrent = 0,
+                    progressTotal = wordlist.lineCount
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Continue in case foreground promotion is restricted
+        }
+
         val settings = localDataSource.getSettingsSnapshot()
         val globalTimeoutSec = settings?.requestTimeoutSec ?: 10
         val globalMaxRetries = (settings?.maxRetries ?: 3).coerceIn(0, 15)
@@ -138,25 +158,25 @@ class RunnerJobWorker(
             val modeDesc = if (initialElapsedSec > 0L) "Resumed" else "Started"
             val startLog = "$modeDesc JobOrchestrator (${config.name} v${config.version}, DoP=$initialBotsCount, line ${startIdx + 1}/$totalCount, proxies=${if (orchestrator.shouldUseProxies()) orchestrator.proxyPool.usableCount else 0})."
 
-            setProgress(
-                buildProgressData(
-                    current = startIdx,
-                    total = totalCount,
-                    hits = orchestrator.currentHitsCount,
-                    custom = orchestrator.currentCustomCount,
-                    bad = orchestrator.currentBadCount,
-                    retries = orchestrator.currentRetriesCount,
-                    toCheck = orchestrator.currentToCheckCount,
-                    cpm = 0,
-                    activeDoP = orchestrator.taskEngine.currentEffectiveDoP,
-                    targetDoP = orchestrator.taskEngine.currentTargetDoP,
-                    elapsedSec = initialElapsedSec,
-                    etaSec = 0L,
-                    workersPacked = "",
-                    resultsPacked = "",
-                    logLine = startLog
-                )
+            val initialProgressData = buildProgressData(
+                current = startIdx,
+                total = totalCount,
+                hits = orchestrator.currentHitsCount,
+                custom = orchestrator.currentCustomCount,
+                bad = orchestrator.currentBadCount,
+                retries = orchestrator.currentRetriesCount,
+                toCheck = orchestrator.currentToCheckCount,
+                cpm = 0,
+                activeDoP = orchestrator.taskEngine.currentEffectiveDoP,
+                targetDoP = orchestrator.taskEngine.currentTargetDoP,
+                elapsedSec = initialElapsedSec,
+                etaSec = 0L,
+                workersPacked = "",
+                resultsPacked = "",
+                logLine = startLog
             )
+            val lastProgressDataRef = arrayOf<Data?>(initialProgressData)
+            setProgress(initialProgressData)
             localDataSource.upsertRunnerSession(
                 RunnerSessionSnapshot(
                     configId = configId,
@@ -201,28 +221,33 @@ class RunnerJobWorker(
                 }
 
                 if (markRunning) {
-                    setProgress(
-                        buildProgressData(
-                            current = batch.currentDone,
-                            total = batch.totalCount,
-                            hits = batch.hits,
-                            custom = batch.custom,
-                            bad = batch.bad,
-                            retries = batch.retries,
-                            toCheck = batch.toCheck,
-                            cpm = batch.cpm,
-                            activeDoP = batch.activeDoP,
-                            targetDoP = batch.targetDoP,
-                            elapsedSec = batch.totalElapsedSec,
-                            etaSec = batch.etaSec,
-                            workersPacked = batch.workersPacked,
-                            resultsPacked = batch.batchResultsPacked,
-                            logLine = batch.dynamicLogLine
-                        )
+                    val progressData = buildProgressData(
+                        current = batch.currentDone,
+                        total = batch.totalCount,
+                        hits = batch.hits,
+                        custom = batch.custom,
+                        bad = batch.bad,
+                        retries = batch.retries,
+                        toCheck = batch.toCheck,
+                        cpm = batch.cpm,
+                        activeDoP = batch.activeDoP,
+                        targetDoP = batch.targetDoP,
+                        elapsedSec = batch.totalElapsedSec,
+                        etaSec = batch.etaSec,
+                        workersPacked = batch.workersPacked,
+                        resultsPacked = batch.batchResultsPacked,
+                        logLine = batch.dynamicLogLine
                     )
+                    val progressChanged = progressData != lastProgressDataRef[0]
+                    if (progressChanged) {
+                        lastProgressDataRef[0] = progressData
+                        setProgress(progressData)
+                    }
 
-                    val nowMs = System.currentTimeMillis()
-                    if (forceNotification || nowMs - lastNotifTimeRef[0] >= 1000L || batch.currentDone >= totalCount) {
+                    if (forceNotification ||
+                        batch.currentDone >= totalCount ||
+                        (progressChanged && nowMs - lastNotifTimeRef[0] >= 1000L)
+                    ) {
                         lastNotifTimeRef[0] = nowMs
                         val pct = if (totalCount > 0) (batch.currentDone * 100) / totalCount else 0
                         try {
@@ -248,6 +273,7 @@ class RunnerJobWorker(
 
             val lastNotifRef = longArrayOf(0L)
             val lastSessionPersistRef = longArrayOf(0L)
+            var finalResultsPacked = ""
 
             try {
                 coroutineScope {
@@ -297,6 +323,9 @@ class RunnerJobWorker(
                         markRunning = false,
                         fallbackStatusLog = finalLog
                     )
+                    // Deliver any results produced since the last periodic tick in the worker's
+                    // final outputData so the UI never drops the tail of a run (or a fast run).
+                    finalResultsPacked = drained.batchResultsPacked
                     if (drained.newHitsToPersist.isNotEmpty()) {
                         localDataSource.insertHitsBatch(drained.newHitsToPersist)
                     }
@@ -340,7 +369,7 @@ class RunnerJobWorker(
                     elapsedSec = totalElapsedSec,
                     etaSec = 0L,
                     workersPacked = "",
-                    resultsPacked = "",
+                    resultsPacked = finalResultsPacked,
                     logLine = finalLog
                 )
             )

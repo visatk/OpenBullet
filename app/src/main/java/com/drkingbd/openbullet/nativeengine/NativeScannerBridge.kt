@@ -22,6 +22,8 @@ data class ComboLineAnalysis(
 
 object NativeScannerBridge {
 
+    private val comboSeparators = charArrayOf(':', ';', '|')
+
     val isNativeLoaded: Boolean = runCatching {
         System.loadLibrary("openbullet_scanner")
         true
@@ -103,10 +105,11 @@ object NativeScannerBridge {
 
     fun analyzeComboLine(rawLine: String): ComboLineAnalysis {
         val trimmed = rawLine.trim()
-        val sepIndex = trimmed.indexOfAny(charArrayOf(':', ';', '|'))
+        val sepIndex = trimmed.indexOfAny(comboSeparators)
         val left = if (sepIndex > 0) trimmed.substring(0, sepIndex).trim() else trimmed
         val right = if (sepIndex > 0 && sepIndex + 1 < trimmed.length) trimmed.substring(sepIndex + 1).trim() else ""
-        val isEmail = left.contains("@") && left.substringAfter("@").contains(".")
+        val atIndex = left.indexOf('@')
+        val isEmail = atIndex >= 0 && left.indexOf('.', atIndex + 1) > atIndex
         val hashHex = java.lang.Long.toUnsignedString(fastHashLine(trimmed), 16).padStart(16, '0')
         return ComboLineAnalysis(
             left = left,

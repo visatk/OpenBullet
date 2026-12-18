@@ -131,18 +131,79 @@ object OpenBulletNetworkClient {
             .create(OpenBulletApiService::class.java)
     }
 
+    private data class ClientCacheKey(
+        val timeoutSec: Int,
+        val followRedirects: Boolean,
+        val proxyHost: String,
+        val proxyPort: Int,
+        val proxyProtocol: ProxyProtocol?,
+        val proxyUsername: String,
+        val proxyPassword: String
+    )
+
+    private const val MAX_CACHED_CLIENTS = 128
+    private val clientCacheLock = Any()
+    private val clientCache = object : LinkedHashMap<ClientCacheKey, OkHttpClient>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ClientCacheKey, OkHttpClient>?): Boolean =
+            size > MAX_CACHED_CLIENTS
+    }
+
+    /**
+     * Returns an [OkHttpClient] configured for the requested timeout, redirect policy and proxy.
+     *
+     * Clients without a request-scoped [cookieJar] are shared through a bounded LRU cache so the
+     * runner and proxy checker do not rebuild client objects (and allocate socket factories and
+     * authenticators) on every single request. Execution sessions that need their own cookie jar
+     * still receive an isolated client instance.
+     */
     fun buildClient(
         timeoutSec: Int,
         proxyItem: ProxyItem?,
         followRedirects: Boolean = true,
         cookieJar: CookieJar? = null
     ): OkHttpClient {
-        val safeTimeoutSec = timeoutSec.coerceIn(1, 120).toLong()
-        val timeoutMs = (safeTimeoutSec * 1000L).toInt()
+        val safeTimeoutSec = timeoutSec.coerceIn(1, 120)
+        val effectiveProxy = proxyItem?.takeIf {
+            it.host.isNotBlank() && it.port in 1..65535
+        }
+
+        if (cookieJar != null) {
+            return createClient(safeTimeoutSec, effectiveProxy, followRedirects, cookieJar)
+        }
+
+        val key = ClientCacheKey(
+            timeoutSec = safeTimeoutSec,
+            followRedirects = followRedirects,
+            proxyHost = effectiveProxy?.host?.trim().orEmpty(),
+            proxyPort = effectiveProxy?.port ?: 0,
+            proxyProtocol = effectiveProxy?.protocol,
+            proxyUsername = effectiveProxy?.username.orEmpty(),
+            proxyPassword = effectiveProxy?.password.orEmpty()
+        )
+        synchronized(clientCacheLock) {
+            clientCache[key]?.let { return it }
+        }
+        val created = createClient(safeTimeoutSec, effectiveProxy, followRedirects, null)
+        synchronized(clientCacheLock) {
+            clientCache[key] = created
+        }
+        return created
+    }
+
+    private fun createClient(
+        timeoutSec: Int,
+        proxyItem: ProxyItem?,
+        followRedirects: Boolean,
+        cookieJar: CookieJar?
+    ): OkHttpClient {
+        val timeoutSeconds = timeoutSec.toLong()
+        val timeoutMs = (timeoutSeconds * 1000L).toInt()
         val builder = baseOkHttpClient.newBuilder()
-            .connectTimeout(safeTimeoutSec, TimeUnit.SECONDS)
-            .readTimeout(safeTimeoutSec, TimeUnit.SECONDS)
-            .writeTimeout(safeTimeoutSec, TimeUnit.SECONDS)
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            // Enforce a single end-to-end deadline per request (connect + redirects + body).
+            .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .followRedirects(followRedirects)
             .followSslRedirects(followRedirects)
 
@@ -150,7 +211,7 @@ object OpenBulletNetworkClient {
             builder.cookieJar(cookieJar)
         }
 
-        if (proxyItem != null && proxyItem.host.isNotBlank() && proxyItem.port in 1..65535) {
+        if (proxyItem != null) {
             // Route HTTP (CONNECT), SOCKS4/4a, and SOCKS5 connections through our raw TCP tunnel SocketFactory
             builder.proxy(Proxy.NO_PROXY)
             builder.dns(ProxyRemoteDns)

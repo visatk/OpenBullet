@@ -8,15 +8,18 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Snapshot of live concurrency and throughput telemetry from [DynamicParallelTaskEngine].
@@ -80,7 +83,7 @@ class DynamicParallelTaskEngine<T>(
         for (id in 1..maxDoP) add(id)
     }
     private val activeWorkerJobs = ConcurrentHashMap<Int, Job>()
-    private val scaleSignal = Channel<Unit>(Channel.CONFLATED)
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     val currentTargetDoP: Int get() = _targetDoP.value
     val currentEffectiveDoP: Int get() = _effectiveDoP.value
@@ -98,7 +101,7 @@ class DynamicParallelTaskEngine<T>(
         adaptiveScalePermille.set(1000)
         recomputeEffectiveDoP()
         if (clamped != previous || activeWorkerCount.get() < _effectiveDoP.value) {
-            scaleSignal.trySend(Unit)
+            wakeSignal.trySend(Unit)
         }
     }
 
@@ -141,7 +144,7 @@ class DynamicParallelTaskEngine<T>(
             val oldEffective = _effectiveDoP.value
             val newEffective = recomputeEffectiveDoP()
             if (newEffective > oldEffective) {
-                scaleSignal.trySend(Unit)
+                wakeSignal.trySend(Unit)
             }
         }
     }
@@ -181,6 +184,9 @@ class DynamicParallelTaskEngine<T>(
 
         if (clampedStart >= total) return
 
+        // Drain any wakeups left over from an earlier execution of this engine instance.
+        while (wakeSignal.tryReceive().isSuccess) { /* drain */ }
+
         coroutineScope {
             val supervisorScope = this
 
@@ -199,13 +205,20 @@ class DynamicParallelTaskEngine<T>(
                     }
                     if (!activeWorkerCount.compareAndSet(current, current + 1)) continue
 
+                    val slotId = availableSlotIds.poll()
+                    if (slotId == null) {
+                        activeWorkerCount.decrementAndGet()
+                        break
+                    }
                     _activeWorkers.value = activeWorkerCount.get()
-                    val slotId = availableSlotIds.poll() ?: (current + 1)
 
-                    val job = supervisorScope.launch(dispatcher) {
+                    // Register the Job in activeWorkerJobs before starting it so a very fast worker
+                    // cannot finish and release its slot before the map entry is written.
+                    val job = supervisorScope.launch(dispatcher, start = CoroutineStart.LAZY) {
+                        val selfJob = coroutineContext[Job]
                         try {
                             while (isActive && shouldContinue()) {
-                                // Check if DoP was scaled down and this worker should retire
+                                // Check if DoP was scaled down and this worker should retire.
                                 val effectiveLimit = _effectiveDoP.value.coerceIn(minDoP, maxDoP)
                                 val activeNow = activeWorkerCount.get()
                                 if (activeNow > effectiveLimit && slotId > effectiveLimit) {
@@ -219,26 +232,33 @@ class DynamicParallelTaskEngine<T>(
                                 }
 
                                 inFlightCount.incrementAndGet()
+                                var processedSuccessfully = false
                                 try {
                                     processor(slotId, taskIndex, items[taskIndex])
+                                    processedSuccessfully = true
                                 } finally {
                                     inFlightCount.decrementAndGet()
-                                    completedCount.incrementAndGet()
+                                    if (processedSuccessfully) {
+                                        completedCount.incrementAndGet()
+                                    }
                                 }
                             }
                         } finally {
-                            activeWorkerJobs.remove(slotId)
+                            if (selfJob != null) {
+                                activeWorkerJobs.remove(slotId, selfJob)
+                            } else {
+                                activeWorkerJobs.remove(slotId)
+                            }
                             onWorkerExit(slotId)
                             availableSlotIds.offer(slotId)
                             val remainingWorkers = activeWorkerCount.decrementAndGet()
                             _activeWorkers.value = remainingWorkers
-                            // Notify scaler in case tasks remain and all workers retired due to a race
-                            if (!isExhausted.get() && nextTaskCursor.get() < total && shouldContinue()) {
-                                scaleSignal.trySend(Unit)
-                            }
+                            // Wake the coordinator so it can spawn replacements or observe completion.
+                            wakeSignal.trySend(Unit)
                         }
                     }
                     activeWorkerJobs[slotId] = job
+                    job.start()
                 }
             }
 
@@ -246,34 +266,37 @@ class DynamicParallelTaskEngine<T>(
             recomputeEffectiveDoP()
             spawnWorkersIfNeeded()
 
-            // Dynamic scaler loop: listens for runtime DoP adjustments until all tasks complete
-            val scalerJob = launch(dispatcher) {
-                for (signal in scaleSignal) {
-                    if (!isActive || !shouldContinue()) break
-                    if (isExhausted.get() && activeWorkerCount.get() == 0) break
+            try {
+                // Event-driven coordinator loop: sleeps until a worker exits, DoP changes, or a
+                // safety timeout elapses, then reconciles the number of active workers.
+                while (isActive) {
+                    if (!shouldContinue()) break
+                    if (
+                        nextTaskCursor.get() >= total &&
+                        activeWorkerCount.get() == 0 &&
+                        inFlightCount.get() == 0
+                    ) {
+                        break
+                    }
                     spawnWorkersIfNeeded()
-                }
-            }
-
-            // Wait for all tasks to be claimed and all active workers to finish
-            while (isActive && shouldContinue()) {
-                if (nextTaskCursor.get() >= total && activeWorkerCount.get() == 0 && inFlightCount.get() == 0) {
-                    break
-                }
-                spawnWorkersIfNeeded()
-                val snapshotJobs = activeWorkerJobs.values.toList()
-                if (snapshotJobs.isEmpty()) {
-                    if (nextTaskCursor.get() >= total) break
-                    kotlinx.coroutines.delay(15L)
-                } else {
-                    // Wait briefly or until any worker finishes / scale signal arrives
-                    kotlinx.coroutines.withTimeoutOrNull(40L) {
-                        snapshotJobs.firstOrNull()?.join()
+                    if (activeWorkerCount.get() == 0) {
+                        if (nextTaskCursor.get() >= total) break
+                        if (shouldContinue()) {
+                            delay(2L)
+                            continue
+                        }
+                        break
+                    }
+                    withTimeoutOrNull(COORDINATOR_WAKE_TIMEOUT_MS) {
+                        wakeSignal.receive()
                     }
                 }
+            } finally {
+                // Stop responsiveness: cancel in-flight workers immediately when stopping/cancelled.
+                if (!shouldContinue() || !isActive) {
+                    activeWorkerJobs.values.toList().forEach { it.cancel() }
+                }
             }
-
-            scalerJob.cancel()
         }
     }
 
@@ -292,5 +315,6 @@ class DynamicParallelTaskEngine<T>(
     companion object {
         const val MAX_DOP_LIMIT = 200
         private const val MIN_ADAPTIVE_SCALE_PERMILLE = 350
+        private const val COORDINATOR_WAKE_TIMEOUT_MS = 250L
     }
 }

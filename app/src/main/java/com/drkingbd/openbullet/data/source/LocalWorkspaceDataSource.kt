@@ -17,6 +17,7 @@ import com.drkingbd.openbullet.model.ProxyItem
 import com.drkingbd.openbullet.model.RunnerSessionSnapshot
 import com.drkingbd.openbullet.model.WordlistItem
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -74,22 +75,34 @@ class RoomWorkspaceDataSource(
     private val settingsMutex = Mutex()
 
     override val configsFlow: Flow<List<ConfigItem>> =
-        db.configDao().observeAll().map { entities -> entities.map { it.toModel() } }
+        db.configDao().observeAll()
+            .map { entities -> entities.map { it.toModel() } }
+            .flowOn(dispatchers.io)
 
     override val wordlistsFlow: Flow<List<WordlistItem>> =
-        db.wordlistDao().observeAll().map { entities -> entities.map { it.toModel() } }
+        db.wordlistDao().observeAll()
+            .map { entities -> entities.map { it.toModel() } }
+            .flowOn(dispatchers.io)
 
     override val proxiesFlow: Flow<List<ProxyItem>> =
-        db.proxyDao().observeAll().map { entities -> entities.map { it.toModel() } }
+        db.proxyDao().observeAll()
+            .map { entities -> entities.map { it.toModel() } }
+            .flowOn(dispatchers.io)
 
     override val hitsDbFlow: Flow<List<HitDbItem>> =
-        db.hitDbDao().observeAll().map { entities -> entities.map { it.toModel() } }
+        db.hitDbDao().observeAll()
+            .map { entities -> entities.map { it.toModel() } }
+            .flowOn(dispatchers.io)
 
     override val settingsFlow: Flow<PersistedSettingsSnapshot?> =
-        db.settingsDao().observe().map { it?.toSnapshot() }
+        db.settingsDao().observe()
+            .map { it?.toSnapshot() }
+            .flowOn(dispatchers.io)
 
     override val runnerSessionFlow: Flow<RunnerSessionSnapshot?> =
-        db.runnerSessionDao().observe().map { it?.toSnapshot() }
+        db.runnerSessionDao().observe()
+            .map { it?.toSnapshot() }
+            .flowOn(dispatchers.io)
 
     override suspend fun getConfigById(id: String): ConfigItem? = withContext(dispatchers.io) {
         db.configDao().getById(id)?.toModel()
@@ -179,8 +192,29 @@ class RoomWorkspaceDataSource(
     override suspend fun updateProxyCheckResultsBatch(
         updates: List<ProxyCheckUpdate>
     ) = withContext(dispatchers.io) {
-        if (updates.isNotEmpty()) {
-            db.proxyDao().updateCheckResultsBatch(updates)
+        if (updates.isEmpty()) return@withContext
+        // Persist a whole telemetry batch in one transaction using a single compiled statement
+        // instead of one suspend DAO call per proxy row.
+        db.runInTransaction {
+            val statement = db.compileStatement(
+                "UPDATE proxies SET status = ?, pingMs = ?, country = ? WHERE id = ?"
+            )
+            try {
+                for (update in updates) {
+                    statement.clearBindings()
+                    statement.bindString(1, update.status)
+                    if (update.pingMs == null) {
+                        statement.bindNull(2)
+                    } else {
+                        statement.bindLong(2, update.pingMs.toLong())
+                    }
+                    statement.bindString(3, update.country)
+                    statement.bindString(4, update.id)
+                    statement.executeUpdateDelete()
+                }
+            } finally {
+                statement.close()
+            }
         }
     }
 

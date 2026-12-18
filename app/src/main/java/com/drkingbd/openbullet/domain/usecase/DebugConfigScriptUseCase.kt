@@ -27,7 +27,7 @@ class DebugConfigScriptUseCase(
         } else {
             null
         }
-        HttpExecutionEngine.executeDebug(
+        HttpExecutionEngine.executeDebugSuspend(
             rawLine = rawTestInput.ifBlank { DEFAULT_TEST_COMBO },
             scriptText = scriptText,
             timeoutSec = timeoutSec,

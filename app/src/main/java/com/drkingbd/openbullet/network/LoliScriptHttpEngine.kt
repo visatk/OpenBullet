@@ -10,13 +10,24 @@ import com.drkingbd.openbullet.nativeengine.KeyScanOutcome
 import com.drkingbd.openbullet.nativeengine.NativeScannerBridge
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.Moshi
+import java.io.IOException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.encodeUtf8
 
@@ -443,6 +454,7 @@ object LoliScriptParser {
 object HttpExecutionEngine {
 
     private const val MAX_RESPONSE_BODY_BYTES = 256L * 1024L // 256 KB cap per response for high-concurrency stability
+    private const val PROXY_PROBE_MAX_BODY_BYTES = 4L * 1024L
 
     private val lenientJsonAdapter: JsonAdapter<Any> by lazy {
         Moshi.Builder().build().adapter(Any::class.java).lenient()
@@ -474,8 +486,29 @@ object HttpExecutionEngine {
         timeoutSec: Int,
         proxyItem: ProxyItem?,
         customUserAgent: String = ""
+    ): HttpCheckResult = runBlocking {
+        executeCheckSuspend(
+            rawLine = rawLine,
+            script = script,
+            timeoutSec = timeoutSec,
+            proxyItem = proxyItem,
+            customUserAgent = customUserAgent
+        )
+    }
+
+    /**
+     * Suspending runner entry point. Uses OkHttp's asynchronous dispatcher so up to DoP concurrent
+     * checks do not pin coroutine dispatcher threads while waiting on network I/O, and cancelling
+     * the coroutine cancels the underlying HTTP call immediately.
+     */
+    suspend fun executeCheckSuspend(
+        rawLine: String,
+        script: ParsedLoliScript,
+        timeoutSec: Int,
+        proxyItem: ProxyItem?,
+        customUserAgent: String = ""
     ): HttpCheckResult {
-        val debug = executeWithTrace(
+        val debug = executeWithTraceSuspend(
             rawLine = rawLine,
             script = script,
             timeoutSec = timeoutSec,
@@ -509,9 +542,25 @@ object HttpExecutionEngine {
         timeoutSec: Int,
         proxyItem: ProxyItem?,
         customUserAgent: String = ""
+    ): ConfigDebugResult = runBlocking {
+        executeDebugSuspend(
+            rawLine = rawLine,
+            scriptText = scriptText,
+            timeoutSec = timeoutSec,
+            proxyItem = proxyItem,
+            customUserAgent = customUserAgent
+        )
+    }
+
+    suspend fun executeDebugSuspend(
+        rawLine: String,
+        scriptText: String,
+        timeoutSec: Int,
+        proxyItem: ProxyItem?,
+        customUserAgent: String = ""
     ): ConfigDebugResult {
         val parsed = LoliScriptParser.parse(scriptText)
-        return executeWithTrace(
+        return executeWithTraceSuspend(
             rawLine = rawLine,
             script = parsed,
             timeoutSec = timeoutSec,
@@ -521,7 +570,7 @@ object HttpExecutionEngine {
         )
     }
 
-    private fun executeWithTrace(
+    private suspend fun executeWithTraceSuspend(
         rawLine: String,
         script: ParsedLoliScript,
         timeoutSec: Int,
@@ -541,16 +590,15 @@ object HttpExecutionEngine {
         )
         val captures = linkedMapOf<String, String>()
         val traces = mutableListOf<String>()
-        val cookieJar = InMemoryCookieJar()
 
         fun logTrace(msg: String) {
             if (collectTrace) traces.add(msg)
         }
 
         val blocks = script.blocks
-        val hasHttpRequest = blocks.any { it is ConfigBlock.RequestBlock && it.url.isNotBlank() }
+        val httpRequestBlockCount = blocks.count { it is ConfigBlock.RequestBlock && it.url.isNotBlank() }
 
-        if (!hasHttpRequest) {
+        if (httpRequestBlockCount == 0) {
             variables["SOURCE"] = trimmedInput
             var finalOutcome: String? = null
             var matchedKeySummary: String? = null
@@ -567,7 +615,8 @@ object HttpExecutionEngine {
                         val (outcome, matched, shouldStop) = evaluateKeyCheckBlock(
                             idx = idx,
                             block = block,
-                            combinedSource = trimmedInput,
+                            sourceBody = trimmedInput,
+                            sourcePrefix = "",
                             logTrace = ::logTrace
                         )
                         if (outcome != null) {
@@ -603,11 +652,16 @@ object HttpExecutionEngine {
             )
         }
 
+        // A cookie jar is only observable across multiple request blocks; single-request configs
+        // can use the globally cached OkHttp client directly.
+        val cookieJar = if (httpRequestBlockCount > 1) InMemoryCookieJar() else null
+        val executionClients = HashMap<Boolean, OkHttpClient>(2)
+
         val proxyLabel = if (proxyItem != null) "${proxyItem.host}:${proxyItem.port}" else "Direct"
         var totalLatency = 0L
         var lastHttpCode = 0
         var lastBody = ""
-        var combinedSource = ""
+        var statusPrefix = ""
         var finalOutcome: String? = null
         var matchedKeySummary: String? = null
 
@@ -624,24 +678,28 @@ object HttpExecutionEngine {
                     val isRawTcp = block.method.equals("TCP", ignoreCase = true) ||
                         resolvedUrl.startsWith("tcp://", ignoreCase = true)
 
-                    val callResult = runCatching {
-                        if (isRawTcp) {
+                    val callResult: Result<Triple<Int, Long, String>> = try {
+                        val value = if (isRawTcp) {
                             val (tcpHost, tcpPort) = parseRawTcpEndpoint(resolvedUrl)
-                            val tcpExchange = RawTcpProxyTunnel.executeRawTcpExchange(
-                                targetHost = tcpHost,
-                                targetPort = tcpPort,
-                                payload = resolvedBody,
-                                proxy = proxyItem,
-                                timeoutMs = timeoutSec.coerceIn(1, 120) * 1000
-                            )
+                            val tcpExchange = withContext(Dispatchers.IO) {
+                                RawTcpProxyTunnel.executeRawTcpExchange(
+                                    targetHost = tcpHost,
+                                    targetPort = tcpPort,
+                                    payload = resolvedBody,
+                                    proxy = proxyItem,
+                                    timeoutMs = timeoutSec.coerceIn(1, 120) * 1000
+                                )
+                            }
                             Triple(200, tcpExchange.latencyMs, tcpExchange.responseText)
                         } else {
-                            val client = OpenBulletNetworkClient.buildClient(
-                                timeoutSec = timeoutSec,
-                                proxyItem = proxyItem,
-                                followRedirects = block.followRedirects,
-                                cookieJar = cookieJar
-                            )
+                            val client = executionClients.getOrPut(block.followRedirects) {
+                                OpenBulletNetworkClient.buildClient(
+                                    timeoutSec = timeoutSec,
+                                    proxyItem = proxyItem,
+                                    followRedirects = block.followRedirects,
+                                    cookieJar = cookieJar
+                                )
+                            }
                             val reqBuilder = Request.Builder().url(resolvedUrl)
                             var explicitContentType: String? = null
                             var hasExplicitUserAgent = false
@@ -688,21 +746,19 @@ object HttpExecutionEngine {
                                 "HEAD" -> reqBuilder.head()
                                 else -> reqBuilder.get()
                             }
-
-                            client.newCall(reqBuilder.build()).execute().use { resp ->
-                                val elapsed = System.currentTimeMillis() - startMs
-                                val bodyStr = resp.body?.let { body ->
-                                    val source = body.source()
-                                    source.request(MAX_RESPONSE_BODY_BYTES)
-                                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                                    source.buffer.clone().readString(
-                                        minOf(source.buffer.size, MAX_RESPONSE_BODY_BYTES),
-                                        charset
-                                    )
-                                }.orEmpty()
-                                Triple(resp.code, elapsed, bodyStr)
-                            }
+                            val (code, bodyStr) = executeHttpRequestSuspend(
+                                client = client,
+                                request = reqBuilder.build(),
+                                maxBodyBytes = MAX_RESPONSE_BODY_BYTES
+                            )
+                            val elapsed = System.currentTimeMillis() - startMs
+                            Triple(code, elapsed, bodyStr)
                         }
+                        Result.success(value)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
                     }
 
                     if (callResult.isFailure) {
@@ -729,7 +785,7 @@ object HttpExecutionEngine {
                     totalLatency += elapsed
                     lastHttpCode = code
                     lastBody = bodyStr
-                    combinedSource = if (isRawTcp) "TCP/$code\nHTTP/$code\n$bodyStr" else "HTTP/$code\n$bodyStr"
+                    statusPrefix = if (isRawTcp) "TCP/$code\nHTTP/$code\n" else "HTTP/$code\n"
                     variables["SOURCE"] = bodyStr
                     variables["RESPONSECODE"] = code.toString()
                     variables["ADDRESS"] = resolvedUrl
@@ -745,7 +801,8 @@ object HttpExecutionEngine {
                     val (outcome, matched, shouldStop) = evaluateKeyCheckBlock(
                         idx = idx,
                         block = block,
-                        combinedSource = combinedSource,
+                        sourceBody = lastBody,
+                        sourcePrefix = statusPrefix,
                         logTrace = ::logTrace
                     )
                     if (outcome != null) {
@@ -827,19 +884,27 @@ object HttpExecutionEngine {
     private fun evaluateKeyCheckBlock(
         idx: Int,
         block: ConfigBlock.KeyCheckBlock,
-        combinedSource: String,
+        sourceBody: String,
+        sourcePrefix: String,
         logTrace: (String) -> Unit
     ): Triple<String?, String?, Boolean> {
+        fun containsKey(key: String): Boolean {
+            if (key.isEmpty()) return false
+            if (sourceBody.contains(key, ignoreCase = true)) return true
+            return sourcePrefix.isNotEmpty() && sourcePrefix.contains(key, ignoreCase = true)
+        }
+
         val matchedRetry = block.retryKeys.firstOrNull { key ->
-            key.isNotBlank() && combinedSource.contains(key, ignoreCase = true)
+            key.isNotBlank() && containsKey(key)
         }
         if (matchedRetry != null) {
             logTrace("#${idx + 1} [KEYCHECK] Matched RETRY key '$matchedRetry'")
             return Triple("RETRY", "RetryKey=$matchedRetry", true)
         }
 
-        val (scanOutcome, matchedKey) = NativeScannerBridge.scanResponseKeys(
-            body = combinedSource,
+        val (scanOutcome, matchedKey) = scanResponseKeysWithPrefix(
+            sourceBody = sourceBody,
+            sourcePrefix = sourcePrefix,
             successKeys = block.successKeys,
             customKeys = block.customKeys,
             failureKeys = block.failureKeys
@@ -864,39 +929,98 @@ object HttpExecutionEngine {
         }
     }
 
+    /**
+     * Matches keychains against the optional status-line prefix and response body without
+     * allocating a concatenated copy of the full response body for every request.
+     */
+    private fun scanResponseKeysWithPrefix(
+        sourceBody: String,
+        sourcePrefix: String,
+        successKeys: List<String>,
+        customKeys: List<String>,
+        failureKeys: List<String>
+    ): Pair<KeyScanOutcome, String?> {
+        if (sourcePrefix.isEmpty()) {
+            return NativeScannerBridge.scanResponseKeys(
+                body = sourceBody,
+                successKeys = successKeys,
+                customKeys = customKeys,
+                failureKeys = failureKeys
+            )
+        }
+        if (NativeScannerBridge.isNativeLoaded) {
+            return NativeScannerBridge.scanResponseKeys(
+                body = sourcePrefix + sourceBody,
+                successKeys = successKeys,
+                customKeys = customKeys,
+                failureKeys = failureKeys
+            )
+        }
+        // Native library not loaded: scan the two segments directly, preserving
+        // FAIL -> HIT -> CUSTOM precedence and key list order.
+        fun matches(key: String): Boolean =
+            key.isNotEmpty() && (sourcePrefix.contains(key, ignoreCase = true) ||
+                sourceBody.contains(key, ignoreCase = true))
+
+        failureKeys.firstOrNull(::matches)?.let {
+            return KeyScanOutcome.FAIL to it
+        }
+        successKeys.firstOrNull(::matches)?.let {
+            return KeyScanOutcome.HIT to it
+        }
+        customKeys.firstOrNull(::matches)?.let {
+            return KeyScanOutcome.CUSTOM to it
+        }
+        return KeyScanOutcome.NONE to null
+    }
+
     fun checkProxy(
+        proxy: ProxyItem,
+        timeoutSec: Int,
+        probeUrl: String = "https://httpbin.org/ip"
+    ): Triple<ProxyStatus, Int?, String> = runBlocking {
+        checkProxySuspend(proxy = proxy, timeoutSec = timeoutSec, probeUrl = probeUrl)
+    }
+
+    suspend fun checkProxySuspend(
         proxy: ProxyItem,
         timeoutSec: Int,
         probeUrl: String = "https://httpbin.org/ip"
     ): Triple<ProxyStatus, Int?, String> {
         val start = System.currentTimeMillis()
         val timeoutMs = timeoutSec.coerceIn(1, 120) * 1000
-        return runCatching {
+        return try {
             val trimmedProbe = probeUrl.trim()
             if (trimmedProbe.startsWith("tcp://", ignoreCase = true)) {
                 val (targetHost, targetPort) = parseRawTcpEndpoint(trimmedProbe)
-                RawTcpProxyTunnel.openConnection(
-                    targetHost = targetHost,
-                    targetPort = targetPort,
-                    proxy = proxy,
-                    timeoutMs = timeoutMs
-                ).use {
-                    val ping = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-                    Triple(ProxyStatus.AVAILABLE, ping, "${proxy.protocol.label} TCP")
+                withContext(Dispatchers.IO) {
+                    RawTcpProxyTunnel.openConnection(
+                        targetHost = targetHost,
+                        targetPort = targetPort,
+                        proxy = proxy,
+                        timeoutMs = timeoutMs
+                    ).use { }
                 }
+                val ping = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+                Triple(ProxyStatus.AVAILABLE, ping, "${proxy.protocol.label} TCP")
             } else {
                 val client = OpenBulletNetworkClient.buildClient(timeoutSec, proxy)
                 val req = Request.Builder().url(trimmedProbe).get().build()
-                client.newCall(req).execute().use { resp ->
-                    val ping = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-                    when {
-                        resp.isSuccessful -> Triple(ProxyStatus.AVAILABLE, ping, "${proxy.protocol.label} Verified")
-                        resp.code == 403 || resp.code == 429 -> Triple(ProxyStatus.BANNED, ping, "HTTP ${resp.code}")
-                        else -> Triple(ProxyStatus.BAD, ping, "HTTP ${resp.code}")
-                    }
+                val (code, _) = executeHttpRequestSuspend(
+                    client = client,
+                    request = req,
+                    maxBodyBytes = PROXY_PROBE_MAX_BODY_BYTES
+                )
+                val ping = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+                when {
+                    code in 200..299 -> Triple(ProxyStatus.AVAILABLE, ping, "${proxy.protocol.label} Verified")
+                    code == 403 || code == 429 -> Triple(ProxyStatus.BANNED, ping, "HTTP $code")
+                    else -> Triple(ProxyStatus.BAD, ping, "HTTP $code")
                 }
             }
-        }.getOrElse { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             val ping = (System.currentTimeMillis() - start).toInt().takeIf { it > 0 }
             when {
                 err is ProxyTunnelException && (err.proxyStatusCode == 403 || err.proxyStatusCode == 429) ->
@@ -909,6 +1033,55 @@ object HttpExecutionEngine {
                     Triple(ProxyStatus.BAD, null, "Unreachable")
             }
         }
+    }
+
+    private suspend fun executeHttpRequestSuspend(
+        client: OkHttpClient,
+        request: Request,
+        maxBodyBytes: Long = MAX_RESPONSE_BODY_BYTES
+    ): Pair<Int, String> {
+        val call = client.newCall(request)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.failure(e))
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val result = response.use { resp ->
+                            val code = resp.code
+                            val body = readResponseBodyBounded(resp.body, maxBodyBytes)
+                            code to body
+                        }
+                        if (cont.isActive) {
+                            cont.resumeWith(Result.success(result))
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) {
+                            cont.resumeWith(Result.failure(t))
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    private fun readResponseBodyBounded(body: ResponseBody?, maxBytes: Long): String {
+        if (body == null || maxBytes <= 0L) return ""
+        val source = body.source()
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        val buffer = okio.Buffer()
+        var remaining = maxBytes
+        while (remaining > 0L) {
+            val read = source.read(buffer, minOf(8192L, remaining))
+            if (read == -1L) break
+            remaining -= read
+        }
+        return buffer.readString(charset)
     }
 
     private fun parseRawTcpEndpoint(urlOrAuthority: String): Pair<String, Int> {

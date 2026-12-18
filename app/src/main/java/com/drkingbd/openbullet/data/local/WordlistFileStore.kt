@@ -25,7 +25,6 @@ class WordlistFileStore(context: Context) {
                     if (index > 0) writer.newLine()
                     writer.write(line)
                 }
-                writer.flush()
             }
             if (!tempFile.renameTo(target)) {
                 tempFile.copyTo(target, overwrite = true)

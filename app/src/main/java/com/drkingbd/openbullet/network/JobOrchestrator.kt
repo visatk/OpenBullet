@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 
 /**
@@ -168,14 +169,14 @@ class JobOrchestrator(
     initialToCheck: Int = 0,
     private val initialElapsedSec: Long = 0L,
     dispatcher: CoroutineContext = Dispatchers.IO,
-    private val blockExecutor: (
+    private val blockExecutor: suspend (
         rawLine: String,
         script: ParsedLoliScript,
         timeoutSec: Int,
         proxyItem: ProxyItem?,
         customUserAgent: String
     ) -> HttpCheckResult = { rawLine, script, timeout, proxy, ua ->
-        HttpExecutionEngine.executeCheck(
+        HttpExecutionEngine.executeCheckSuspend(
             rawLine = rawLine,
             script = script,
             timeoutSec = timeout,
@@ -221,10 +222,16 @@ class JobOrchestrator(
     private val activeBotSlots = ConcurrentHashMap<Int, String>()
     private val pendingResultRows = ConcurrentLinkedQueue<String>()
     private val recentPersistedResults = ConcurrentLinkedQueue<String>()
+    @Volatile
+    private var cachedPersistedResultsPacked: String = ""
+    @Volatile
+    private var persistedResultsDirty: Boolean = false
     private val pendingHitItems = ConcurrentLinkedQueue<HitDbItem>()
     private val completionTimestamps = ConcurrentLinkedQueue<Long>()
+    private val completionCount = AtomicInteger(0)
     private val dynamicLogQueue = ConcurrentLinkedQueue<String>()
 
+    @Volatile
     private var runStartMs: Long = System.currentTimeMillis()
 
     val currentProcessedCount: Int get() = processedCount.get()
@@ -274,7 +281,7 @@ class JobOrchestrator(
                     badCount.incrementAndGet()
                 }
                 processedCount.incrementAndGet()
-                completionTimestamps.add(System.currentTimeMillis())
+                recordCompletion()
                 return@executeAll
             }
 
@@ -289,13 +296,25 @@ class JobOrchestrator(
                 val phaseLabel = if (attempt == 0) "CHECKING" else "RETRY #$attempt"
                 activeBotSlots[botId] = "$botId\u001F${rawLine.take(40)}\u001F$liveProxyLabel\u001F$phaseLabel\u001FRUNNING"
 
-                finalResult = blockExecutor(
-                    rawLine,
-                    parsedScript,
-                    effectiveTimeoutSec,
-                    usedProxy,
-                    customUserAgent
-                )
+                finalResult = try {
+                    blockExecutor(
+                        rawLine,
+                        parsedScript,
+                        effectiveTimeoutSec,
+                        usedProxy,
+                        customUserAgent
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    HttpCheckResult(
+                        status = "RETRY",
+                        outcomeType = "RETRY",
+                        capturedData = t.message ?: "Engine error",
+                        latencyMs = 0L,
+                        httpCode = 0
+                    )
+                }
 
                 val isCongested = finalResult.outcomeType == "RETRY" ||
                     finalResult.httpCode == 429 ||
@@ -380,8 +399,13 @@ class JobOrchestrator(
             }
 
             processedCount.incrementAndGet()
-            completionTimestamps.add(System.currentTimeMillis())
+            recordCompletion()
         }
+    }
+
+    private fun recordCompletion(nowMs: Long = System.currentTimeMillis()) {
+        completionTimestamps.add(nowMs)
+        completionCount.incrementAndGet()
     }
 
     /**
@@ -404,9 +428,11 @@ class JobOrchestrator(
         val proxyUpdates = proxyPool.drainPendingUpdates()
 
         val batchResults = mutableListOf<String>()
-        while (batchResults.size < 25) {
+        val maxBatchResults = if (markRunning) 25 else Int.MAX_VALUE
+        while (batchResults.size < maxBatchResults) {
             val r = pendingResultRows.poll() ?: break
             batchResults.add(r)
+            persistedResultsDirty = true
             recentPersistedResults.add(r)
             while (recentPersistedResults.size > 40) {
                 recentPersistedResults.poll()
@@ -418,7 +444,9 @@ class JobOrchestrator(
         while (true) {
             val head = completionTimestamps.peek() ?: break
             if (head < windowCutoff) {
-                completionTimestamps.poll()
+                if (completionTimestamps.poll() != null) {
+                    completionCount.decrementAndGet()
+                }
             } else {
                 break
             }
@@ -427,7 +455,7 @@ class JobOrchestrator(
         val currentDone = processedCount.get()
         val sessionElapsedSec = ((nowMs - runStartMs) / 1000L).coerceAtLeast(1L)
         val totalElapsedSec = initialElapsedSec + sessionElapsedSec
-        val windowCount = completionTimestamps.size
+        val windowCount = completionCount.get()
         val cpm = if (sessionElapsedSec < 60L) {
             ((windowCount * 60L) / sessionElapsedSec).toInt()
         } else {
@@ -447,10 +475,14 @@ class JobOrchestrator(
             entries = batchResults,
             maxBytes = MAX_RESULTS_BYTES
         )
-        val persistedResultsPacked = RunnerPacketHelper.packWithByteBudget(
-            entries = recentPersistedResults.toList().takeLast(30),
-            maxBytes = MAX_RESULTS_BYTES
-        )
+        if (persistedResultsDirty) {
+            cachedPersistedResultsPacked = RunnerPacketHelper.packWithByteBudget(
+                entries = recentPersistedResults.toList().takeLast(30),
+                maxBytes = MAX_RESULTS_BYTES
+            )
+            persistedResultsDirty = false
+        }
+        val persistedResultsPacked = cachedPersistedResultsPacked
 
         val activeDoP = if (markRunning) taskEngine.currentEffectiveDoP else 0
         val targetDoP = taskEngine.currentTargetDoP
@@ -503,13 +535,20 @@ class JobOrchestrator(
         captured: String,
         category: String
     ): String {
-        return listOf(
-            time,
-            data.replace("\u001F", " ").take(80),
-            proxy.replace("\u001F", " ").take(44),
-            captured.replace("\u001F", " ").take(160),
-            category
-        ).joinToString("\u001F")
+        val cleanData = data.replace('\u001F', ' ').take(80)
+        val cleanProxy = proxy.replace('\u001F', ' ').take(44)
+        val cleanCaptured = captured.replace('\u001F', ' ').take(160)
+        return buildString(cleanData.length + cleanProxy.length + cleanCaptured.length + category.length + 24) {
+            append(time)
+            append('\u001F')
+            append(cleanData)
+            append('\u001F')
+            append(cleanProxy)
+            append('\u001F')
+            append(cleanCaptured)
+            append('\u001F')
+            append(category)
+        }
     }
 
     companion object {

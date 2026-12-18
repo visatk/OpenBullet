@@ -93,6 +93,10 @@ class ProxyCheckWorker(
             val lastProgressMs = AtomicLong(0L)
             val pendingUpdates = ConcurrentLinkedQueue<ProxyCheckUpdate>()
             val flushMutex = Mutex()
+            val uiMutex = Mutex()
+            var lastPublishedProgress = -1
+            var lastNotifiedProgress = -1
+            var lastNotifiedAtMs = 0L
             val taskEngine = DynamicParallelTaskEngine<ProxyItem>(
                 initialDoP = initialDoP,
                 minDoP = MIN_PROXY_CHECK_DOP,
@@ -134,7 +138,7 @@ class ProxyCheckWorker(
                         startIndex = 0,
                         shouldContinue = { !isStopped }
                     ) { _, _, proxy ->
-                        val (status, pingMs, info) = HttpExecutionEngine.checkProxy(
+                        val (status, pingMs, info) = HttpExecutionEngine.checkProxySuspend(
                             proxy = proxy,
                             timeoutSec = timeoutSec,
                             probeUrl = probeUrl
@@ -154,32 +158,46 @@ class ProxyCheckWorker(
                         val done = checked.incrementAndGet()
                         val now = System.currentTimeMillis()
                         val prev = lastProgressMs.get()
-                        val shouldReportProgress = done == proxies.size ||
+                        val isFinal = done == proxies.size
+                        val shouldReportProgress = isFinal ||
                             (done % 2 == 0 && now - prev >= 200L && lastProgressMs.compareAndSet(prev, now))
+                        val maybeNotify = isFinal || done % 5 == 0
 
                         if (pendingUpdates.size >= BATCH_FLUSH_THRESHOLD || shouldReportProgress) {
                             flushPendingUpdates(force = true)
                         }
-                        if (shouldReportProgress) {
-                            setProgress(workDataOf(KEY_CHECKED to done, KEY_TOTAL to proxies.size))
-                        }
-                        if (done % 5 == 0 || done == proxies.size) {
-                            try {
-                                setForeground(
-                                    BackgroundKeepAliveHelper.buildForegroundInfo(
-                                        context = applicationContext,
-                                        workId = id,
-                                        notificationId = BackgroundKeepAliveHelper.PROXY_CHECK_NOTIFICATION_ID,
-                                        title = "OpenBullet • Proxy Checker",
-                                        contentText = "Checked $done / ${proxies.size} proxies (DoP=${taskEngine.currentEffectiveDoP})",
-                                        progressCurrent = done,
-                                        progressTotal = proxies.size
-                                    )
-                                )
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (_: Throwable) {
-                                // Non-fatal notification update failure
+                        if (shouldReportProgress || maybeNotify) {
+                            // Serialize WorkManager UI updates from concurrent workers and keep
+                            // published progress monotonic so stale workers cannot overwrite newer state.
+                            uiMutex.withLock {
+                                if (shouldReportProgress && done > lastPublishedProgress) {
+                                    lastPublishedProgress = done
+                                    setProgress(workDataOf(KEY_CHECKED to done, KEY_TOTAL to proxies.size))
+                                }
+                                if (maybeNotify &&
+                                    done > lastNotifiedProgress &&
+                                    (isFinal || now - lastNotifiedAtMs >= 1000L)
+                                ) {
+                                    lastNotifiedProgress = done
+                                    lastNotifiedAtMs = now
+                                    try {
+                                        setForeground(
+                                            BackgroundKeepAliveHelper.buildForegroundInfo(
+                                                context = applicationContext,
+                                                workId = id,
+                                                notificationId = BackgroundKeepAliveHelper.PROXY_CHECK_NOTIFICATION_ID,
+                                                title = "OpenBullet • Proxy Checker",
+                                                contentText = "Checked $done / ${proxies.size} proxies (DoP=${taskEngine.currentEffectiveDoP})",
+                                                progressCurrent = done,
+                                                progressTotal = proxies.size
+                                            )
+                                        )
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Throwable) {
+                                        // Non-fatal notification update failure
+                                    }
+                                }
                             }
                         }
                     }
