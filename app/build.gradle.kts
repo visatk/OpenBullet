@@ -9,11 +9,11 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.drkingbd.openbullet"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.openbullet.vbxmkr"
+    applicationId = "com.drkingbd.openbullet"
     minSdk = 24
     targetSdk = 36
     versionCode = (project.findProperty("releaseVersionCode") as? String)?.toIntOrNull()

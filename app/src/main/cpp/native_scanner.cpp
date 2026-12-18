@@ -100,7 +100,7 @@ extern "C" {
 
 // Returns: (outcome << 24) | (matchedIndex & 0xFFFFFF), where outcome is 1=HIT, 2=CUSTOM, 3=FAIL, 0=NONE
 JNIEXPORT jint JNICALL
-Java_com_example_nativeengine_NativeScannerBridge_nativeClassifyResponsePacked(
+Java_com_drkingbd_openbullet_nativeengine_NativeScannerBridge_nativeClassifyResponsePacked(
     JNIEnv* env,
     jobject /* thiz */,
     jstring jBody,
@@ -113,7 +113,7 @@ Java_com_example_nativeengine_NativeScannerBridge_nativeClassifyResponsePacked(
 
 // Returns: 1 = HIT (success), 2 = CUSTOM, 3 = FAIL, 0 = NONE/TO_CHECK
 JNIEXPORT jint JNICALL
-Java_com_example_nativeengine_NativeScannerBridge_nativeClassifyResponse(
+Java_com_drkingbd_openbullet_nativeengine_NativeScannerBridge_nativeClassifyResponse(
     JNIEnv* env,
     jobject /* thiz */,
     jstring jBody,
@@ -127,7 +127,7 @@ Java_com_example_nativeengine_NativeScannerBridge_nativeClassifyResponse(
 
 // Fast 64-bit FNV-1a hash + structural pair check
 JNIEXPORT jlong JNICALL
-Java_com_example_nativeengine_NativeScannerBridge_nativeFastHashLine(
+Java_com_drkingbd_openbullet_nativeengine_NativeScannerBridge_nativeFastHashLine(
     JNIEnv* env,
     jobject /* thiz */,
     jstring jLine
@@ -142,7 +142,7 @@ Java_com_example_nativeengine_NativeScannerBridge_nativeFastHashLine(
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_example_nativeengine_NativeScannerBridge_nativeGetEngineInfo(
+Java_com_drkingbd_openbullet_nativeengine_NativeScannerBridge_nativeGetEngineInfo(
     JNIEnv* env,
     jobject /* thiz */
 ) {

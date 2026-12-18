@@ -405,7 +405,7 @@ jobs:
           ## OpenBullet ${TAG} Production Release
 
           - **Version**: \`${VER}\` (\`versionCode: ${VCODE}\`)
-          - **Application ID**: \`com.aistudio.openbullet.vbxmkr\`
+          - **Application ID**: \`com.drkingbd.openbullet\`
           - **Android Compatibility**: Android 7.0 (API 24) – Android 16 (API 36), 16 KB page aligned
           - **Signing**: ${SIGNING_LABEL}
           - **APK Signing Cert SHA-256**: \`${CERT_SHA256}\`
